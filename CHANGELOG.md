@@ -4,9 +4,24 @@ All notable changes to **Quarry**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.13.0] — 2026-12-02
+## [0.13.1] — 2026-12-02
 
-_Material previews get a major visual upgrade with physically-based lighting, new finishes like clearcoat and sheen, and six new presets._
+_Materials look more natural, previews gain richer lighting, and textures wrap more cleanly on curved shapes_
+
+### Changed
+- Wood, veined, layered stone, woven fabric and brushed metal textures have been reworked for finer, more natural detail, so existing models using them will look different.
+- Material finishes including marble, granite, terracotta, oak and walnut have been retuned with adjusted colors, gentler surface relief and softer crevice shading. Surface bumps from textures are also noticeably subtler overall, reducing the plastic, over-embossed look.
+- The world manifest format now accepts a complete multi-part Chisel model or a Grove planting as a prefab's mesh source, and checks embedded models for validity.
+
+### Improved
+- Previews now add soft contact shadows in crevices and a glow around bright areas, with a slight exposure lift. Opaque previews are also lightly sharpened to keep surface grain crisp.
+
+### Fixed
+- Textures on cylindrical and spherical mappings now use a consistent whole number of repeats around the shape, so adjacent bands line up and the back seam joins cleanly. Flat or near-flat caps and steps are projected flat, avoiding distorted bullseye patterns.
+
+Codex impact: none
+
+## [0.13.0] — 2026-12-02
 
 ### Added
 - Materials now support clearcoat (for glazed porcelain, lacquer, and polished stone) and sheen (for velvet, cloth, and leather), adding realistic grazing-angle highlights to previews.

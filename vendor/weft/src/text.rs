@@ -1508,3 +1508,208 @@ pub fn parse(src: &str) -> Result<Package, ParseError> {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pkg_json(p: &Package) -> serde_json::Value {
+        serde_json::to_value(p).unwrap()
+    }
+
+    /// `parse ∘ fmt = id` on the package and `fmt ∘ parse = id` on the text.
+    fn assert_roundtrip(pkg: &Package) {
+        pkg.verify().expect("input verifies");
+        let text = fmt(pkg).expect("fmt");
+        let back = parse(&text).unwrap_or_else(|e| panic!("{e}\n---\n{text}"));
+        assert_eq!(
+            pkg_json(pkg),
+            pkg_json(&back),
+            "parse ∘ fmt = id\n---\n{text}"
+        );
+        back.verify().expect("parsed package verifies");
+        let again = fmt(&back).expect("fmt again");
+        assert_eq!(text, again, "fmt ∘ parse = id on canonical text");
+    }
+
+    #[test]
+    fn the_library_packages_round_trip() {
+        assert_roundtrip(&crate::model_lib::package());
+        assert_roundtrip(&crate::draft_lib::package());
+    }
+
+    #[test]
+    fn a_hand_written_program_parses_verifies_and_is_canonical_after_one_fmt() {
+        let src = r#"
+package demo
+// a comment the graph will not keep
+export def costs_us(marginal: Fix, extra: Fix, drivers: List Text) -> Bool
+  = 0.0 <. marginal or 0.0 <. extra or 0 < len(drivers)
+
+export def clamp(x: Int, lo: Int, hi: Int) -> Int
+  requires lo <= hi
+  ensures lo <= result and result <= hi
+  = if x < lo then lo else if hi < x then hi else x
+
+def helper(n: Int) -> {double: Int, label: Text}
+  = let d = n * 2 in {double: d, label: "n=" ++ text(n)}
+
+export def beat(state: {hits: Int}, event: {}) -> {actions: List Action, state: {hits: Int}}
+  effects notify, despawn
+  = let h = helper(state.hits) in
+    if 3 <= h.double
+    then {actions: [notify{text: h.label ++ " falls"}, despawn{}], state: {hits: 0}}
+    else {actions: [], state: {hits: h.double}}
+
+export def sum(xs: List Int) -> Int
+  = fold[8](xs, 0, acc x -> acc + x) + len(map[8](iota[8](3), i -> i * i))
+"#;
+        let pkg = parse(src).expect("parses");
+        pkg.verify().expect("verifies");
+        assert_eq!(pkg.exports.len(), 4);
+        assert_eq!(pkg.defs.len(), 5, "helper is a def without a petname");
+        let canonical = fmt(&pkg).unwrap();
+        assert!(
+            canonical.contains("def _"),
+            "helper renders by hash: {canonical}"
+        );
+        assert!(
+            canonical.contains("ensures b <= result and result <= c"),
+            "{canonical}"
+        );
+        assert_roundtrip(&pkg);
+        // Runs: clamp(10, 0, 5) = 5; sum([1,2,3]) = 6 + 3.
+        let m = crate::Module {
+            defs: pkg.defs.clone(),
+            entry: pkg.export("clamp").unwrap(),
+        };
+        let v = crate::eval_call(
+            &m,
+            m.entry,
+            vec![
+                crate::Value::Int(10),
+                crate::Value::Int(0),
+                crate::Value::Int(5),
+            ],
+            1000,
+        )
+        .unwrap();
+        assert_eq!(v.value, crate::Value::Int(5));
+        let v = crate::eval_call(
+            &m,
+            pkg.export("sum").unwrap(),
+            vec![crate::Value::List(vec![
+                crate::Value::Int(1),
+                crate::Value::Int(2),
+                crate::Value::Int(3),
+            ])],
+            1000,
+        )
+        .unwrap();
+        assert_eq!(v.value, crate::Value::Int(9));
+    }
+
+    #[test]
+    fn precedence_and_parentheses_agree_between_fmt_and_parse() {
+        let src = r#"
+package prec
+export def f(a: Int, b: Int, c: Bool) -> Bool
+  = (a + b) * 2 < a - -3 and not (c or a == b) or not not c
+export def g(a: Fix, s: Text) -> Text
+  = if 0.5 <=. a *. 2.0 then s ++ "x" ++ fix_text(a) else "no"
+export def h(r: {p: {q: Int}}) -> Int
+  = r.p.q - (if 1 < r.p.q then 1 else 0)
+"#;
+        let pkg = parse(src).expect("parses");
+        assert_roundtrip(&pkg);
+        let text = fmt(&pkg).unwrap();
+        assert!(
+            text.contains("(a + b) * 2 < a - -3 and not (c or a == b) or not (not c)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("a.p.q - (if 1 < a.p.q then 1 else 0)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn errors_name_the_line_and_the_reason() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "package x\nexport def f(a: Int) -> Int\n  = b",
+                "unbound name 'b'",
+            ),
+            (
+                "package x\nexport def f(a: Int) -> Int\n  = f(a)",
+                "recursion is not expressible",
+            ),
+            (
+                "package x\nexport def f(a: Int) -> Int\n  = g(a)",
+                "unknown definition 'g'",
+            ),
+            (
+                "package x\nexport def f(a: Int) -> Bool\n  = a < 1 < 2",
+                "comparisons do not chain",
+            ),
+            (
+                "package x\nexport def f(a: Int) -> Int\n  = 1.1234567",
+                "more than 6 decimals",
+            ),
+            (
+                "package x\nexport def text(a: Int) -> Int\n  = a",
+                "reserved",
+            ),
+            (
+                "package x\nexport def f(a: Int) -> Int\n  = a\nexport def f(a: Int) -> Int\n  = a",
+                "declared twice",
+            ),
+            (
+                "package x\nexport def f(a: Int) -> Int\n  = f",
+                "call it as f(...)",
+            ),
+        ];
+        for (src, want) in cases {
+            let e = parse(src).expect_err(src);
+            assert!(e.message.contains(want), "{src:?} -> {e}");
+        }
+    }
+
+    #[test]
+    fn text_literals_escape_and_unescape() {
+        let src = "package t\nexport def s() -> Text\n  = \"quote \\\" slash \\\\ nl \\n tab \\t uni \\u{1f}\"";
+        let pkg = parse(src).unwrap();
+        let m = crate::Module {
+            defs: pkg.defs.clone(),
+            entry: pkg.export("s").unwrap(),
+        };
+        let v = crate::eval_call(&m, m.entry, vec![], 100).unwrap();
+        assert_eq!(
+            v.value,
+            crate::Value::Text("quote \" slash \\ nl \n tab \t uni \u{1f}".into())
+        );
+        assert_roundtrip(&pkg);
+    }
+
+    #[test]
+    fn aliases_keep_every_petname() {
+        let src =
+            "package t\nexport def double(a: Int) -> Int\n  = a * 2\nexport alias twice = double";
+        let pkg = parse(src).unwrap();
+        assert_eq!(pkg.export("twice"), pkg.export("double"));
+        assert_roundtrip(&pkg);
+    }
+
+    #[test]
+    fn the_verifier_not_the_parser_catches_type_errors() {
+        // Parses fine — `+` on Fix is a *type* error, and that is the verifier's job.
+        let pkg = parse("package t\nexport def f(a: Fix) -> Fix\n  = a + 1").unwrap();
+        assert!(matches!(pkg.verify(), Err(crate::WeftError::Type(_))));
+        // An undeclared effect is refused the same way.
+        let pkg = parse("package t\nexport def f() -> Action\n  = notify{text: \"hi\"}").unwrap();
+        assert!(matches!(
+            pkg.verify(),
+            Err(crate::WeftError::EffectNotDeclared(_))
+        ));
+    }
+}

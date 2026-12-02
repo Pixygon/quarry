@@ -238,3 +238,110 @@ pub fn manifest_from_gltf_json(json: &str) -> Option<ItemManifest> {
     let item = doc.get("asset")?.get("extras")?.get("pixygonItem")?;
     serde_json::from_value(item.clone()).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AvatarSlot, AvatarSpec};
+
+    /// The schema-1 example straight from CONVENTION.md.
+    const EXAMPLE: &str = r#"{
+        "schema": 1,
+        "id": 123456,
+        "kind": "garment",
+        "slot": "Jacket",
+        "title": "Wayfarer's Coat",
+        "description": "…",
+        "lore": ["…"],
+        "codexSlug": "wayfarers-coat",
+        "stats": [ {"id": 40001, "key": "Defense.Defense", "value": 6} ],
+        "placement": { "wornOnBack": false, "offset": [0,0,0], "euler": [0,0,0] },
+        "castingImplement": false, "castPower": 1.0,
+        "glb": { "units": "meters", "up": "+Y", "forward": "+Z", "origin": "anchor" }
+    }"#;
+
+    fn glb_with(json_body: &str) -> Vec<u8> {
+        // Minimal spec-correct GLB: header + one JSON chunk, 4-byte padded.
+        let mut json = json_body.as_bytes().to_vec();
+        while json.len() % 4 != 0 {
+            json.push(b' '); // JSON chunks pad with spaces
+        }
+        let mut glb = Vec::new();
+        glb.extend_from_slice(&super::GLB_MAGIC.to_le_bytes());
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&((12 + 8 + json.len()) as u32).to_le_bytes());
+        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&super::CHUNK_JSON.to_le_bytes());
+        glb.extend_from_slice(&json);
+        glb
+    }
+
+    #[test]
+    fn reads_the_convention_example_from_a_glb() {
+        let gltf = format!(
+            r#"{{ "asset": {{ "version": "2.0", "extras": {{ "pixygonItem": {EXAMPLE} }} }} }}"#
+        );
+        let m = manifest_from_glb(&glb_with(&gltf)).expect("manifest read");
+        assert_eq!(m.schema, 1);
+        assert_eq!(m.id, 123456);
+        assert_eq!(m.kind, ItemKind::Garment);
+        assert_eq!(m.slot, "Jacket");
+        assert_eq!(m.title, "Wayfarer's Coat");
+        assert_eq!(m.codex_slug.as_deref(), Some("wayfarers-coat"));
+        assert_eq!(m.stats[0].id, 40001);
+        assert_eq!(m.stats[0].value, 6.0);
+        assert!(!m.placement.unwrap().worn_on_back);
+        // The manifest's slot names resolve to the shared slot enum.
+        assert_eq!(AvatarSlot::from_name(&m.slot), Some(AvatarSlot::Jacket));
+    }
+
+    #[test]
+    fn non_glb_and_manifestless_glb_read_as_none() {
+        assert!(manifest_from_glb(b"not a glb").is_none());
+        let plain = r#"{ "asset": { "version": "2.0" } }"#;
+        assert!(manifest_from_glb(&glb_with(plain)).is_none());
+    }
+
+    #[test]
+    fn asset_docs_parse_and_resolve_a_spec_by_part_id() {
+        let docs: Vec<AvatarAssetDoc> = serde_json::from_str(
+            r#"[
+              { "_id": "a1", "name": "Wayfarer's Coat", "type": "mesh", "slot": "Jacket",
+                "partId": 123456, "url": "https://cdn.pixygon.io/parts/coat.glb",
+                "attachType": "skinned",
+                "fix": { "scale": 0.01, "rotation": [0, 180, 0],
+                         "boneMap": [{ "from": "mixamorig:Hips", "to": "Hips" }] } },
+              { "_id": "a2", "name": "Unkeyed", "type": "mesh", "url": "x.glb" },
+              { "_id": "a3", "name": "Torch", "type": "mesh", "slot": "Offhand",
+                "partId": 777, "url": "torch.glb", "attachType": "bone", "snapBone": "HandR" }
+            ]"#,
+        )
+        .unwrap();
+        let index = index_by_part_id(&docs);
+        // The unkeyed asset is skipped — partId is the only key.
+        assert_eq!(index.len(), 2);
+
+        let mut spec = AvatarSpec::default();
+        spec.set(AvatarSlot::Jacket, 123456);
+        spec.set(AvatarSlot::Offhand, 777);
+        spec.set(AvatarSlot::Hair, 999); // unknown to the catalog
+        let resolved = resolve_spec(&spec, &index);
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(
+            resolved[&AvatarSlot::Jacket].url,
+            "https://cdn.pixygon.io/parts/coat.glb"
+        );
+        let fix = resolved[&AvatarSlot::Jacket].fix.as_ref().unwrap();
+        assert_eq!(fix.scale, Some(0.01));
+        assert_eq!(fix.bone_map[0].to, "Hips");
+        assert_eq!(
+            resolved[&AvatarSlot::Offhand].attach_type,
+            Some(AttachType::Bone)
+        );
+        assert_eq!(
+            resolved[&AvatarSlot::Offhand].snap_bone.as_deref(),
+            Some("HandR")
+        );
+        assert!(!resolved.contains_key(&AvatarSlot::Hair));
+    }
+}

@@ -29,6 +29,8 @@ struct Shape {
 const SHAPES: &[Shape] = &[
     Shape { export: "column", label: "Column", kind: "column",
             names: &["height", "shaft ⌀"], defaults: &[5.2, 0.44], centred: false, material: "marble" },
+    Shape { export: "fluted_column", label: "Fluted column", kind: "column",
+            names: &["height", "shaft ⌀"], defaults: &[5.2, 0.44], centred: false, material: "marble" },
     Shape { export: "arch", label: "Arch", kind: "arch",
             names: &["width", "height", "depth"], defaults: &[3.0, 4.0, 0.6], centred: false, material: "sandstone" },
     Shape { export: "stairs", label: "Stairs", kind: "stairs",
@@ -119,12 +121,15 @@ pub fn catalog() -> Value {
     // rules. The blank is the grower's own default, serialised here, so the
     // form gains a field the day the grower gains a rule.
     let blank = grove::Planting::default().to_value();
+    let terra_blank = serde_json::to_value(chisel::terrain::TerraDioramaRecipe::default())
+        .unwrap_or_else(|_| json!({}));
 
     json!({
         "package": "weft-model",
         "models": models,
         "materials": materials,
         "grove": { "blank": blank },
+        "terra": { "blank": terra_blank },
         "chisel": chisel_blank(),
     })
 }
@@ -143,13 +148,37 @@ pub fn chisel_blank() -> Value {
             { "name": "stone", "color": [0.72, 0.70, 0.66, 1.0] }
         ]
     });
+    let parametric_example = json!({
+        "name": "shrine_pedestal",
+        "params": {
+            "height": { "default": 1.2, "min": 0.5, "max": 3.2, "step": 0.05, "unit": "m", "label": "Height" },
+            "span": { "default": 0.72, "min": 0.35, "max": 1.8, "step": 0.05, "unit": "m", "label": "Plinth span" },
+            "flutes": { "default": 16.0, "min": 6.0, "max": 28.0, "step": 2.0, "label": "Flutes" }
+        },
+        "nodes": [
+            { "prim": "box", "part": 0, "w": "$span", "h": 0.14, "d": "$span", "y": 0.07, "bevel": 0.015 },
+            { "prim": "cylinder", "part": 0, "r": "0.34 * $span", "h": "$height - 0.26", "y": "0.14 + 0.5 * ($height - 0.26)", "taper": -0.1, "displace": "flutes", "displace_amp": 0.014, "displace_scale": "$flutes" },
+            { "prim": "box", "part": 1, "w": "0.92 * $span", "h": 0.12, "d": "0.92 * $span", "y": "$height - 0.06", "round": 0.015 }
+        ],
+        "materials": [
+            { "name": "limestone", "preset": "ashlar", "moss": 0.2, "grime": 0.25 },
+            { "name": "cap", "preset": "marble", "weathering": 0.2 }
+        ],
+        "sockets": [
+            { "name": "top", "ray": "top" }
+        ]
+    });
     debug_assert!(serde_json::from_value::<infinite_manifest::model::Model>(blank.clone()).is_ok());
     json!({
         "blank": blank,
+        "parametric_example": parametric_example,
         // The vocabulary, from the manifest crate's own docs — a hint under
         // the textarea, not a schema.
         "prims": ["box", "sphere", "cylinder", "capsule", "cone", "torus", "lathe", "ellipsoid"],
         "modes": ["add", "blend", "cut", "intersect"],
+        "presets": infinite_manifest::model::PRESETS,
+        "surfaces": ["gloss", "matte", "plastic", "fabric", "metal", "gold", "shine", "glass", "jelly"],
+        "modifiers": "shell · bevel · displace (fbm|voronoi|strata|flutes) · taper · twist · mirror · repeat",
         "fields": "prim · mode · part · x y z · rot rx rz · axis · r r2 · h w d · round · k · profile",
     })
 }
@@ -206,7 +235,7 @@ mod tests {
         assert!(chisel::model::build(&m).is_ok(), "and it carves");
     }
 
-    /// Grove's form is built from the grower's own blank.
+    /// Grove's form is built from the grower's own blank, and Terra's from its diorama default.
     #[test]
     fn the_grove_door_starts_from_the_growers_default() {
         let c = catalog();
@@ -214,5 +243,13 @@ mod tests {
         for rule in ["seed", "height", "trunk_radius", "forks", "levels"] {
             assert!(blank.contains_key(rule), "{rule} is missing from the blank");
         }
+        let terra = c["terra"]["blank"].as_object().expect("a terra blank recipe");
+        for rule in ["seed", "span_m", "relief", "cliff_hardness", "river_incision", "plinth_scale"] {
+            assert!(terra.contains_key(rule), "{rule} is missing from terra blank");
+        }
+        let ex = &c["chisel"]["parametric_example"];
+        let resolved = chisel::params::apply_params(ex, &std::collections::BTreeMap::new()).expect("params resolve");
+        let m: infinite_manifest::model::Model = serde_json::from_value(resolved).expect("example parses");
+        assert!(chisel::model::build(&m).is_ok(), "parametric example carves");
     }
 }

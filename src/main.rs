@@ -165,7 +165,130 @@ fn seed(data: &PathBuf) {
             source: String::new(),
             rest: false,
             hang: None,
+            param_values: BTreeMap::new(),
+            variant_of: String::new(),
         };
+        match derive(&sub, data) {
+            Ok(e) => println!("seeded {} ({})", e.design, e.title),
+            Err(err) => eprintln!("seed '{title}' REFUSED: {err}"),
+        }
+    }
+
+    let showcase = [
+        Submission {
+            title: "Meadow oak".into(),
+            description: "Broadleaf meadow oak with fluted buttress roots and lobed botanical crown.".into(),
+            tags: vec!["tree".into(), "oak".into(), "broadleaf".into(), "grown".into()],
+            kind: "tree".into(),
+            style: "temperate".into(),
+            package: "grove".into(),
+            export: String::new(),
+            args: Vec::new(),
+            recipe: Some(serde_json::json!({
+                "name": "meadow_oak",
+                "seed": 5,
+                "height": 2.2,
+                "trunk_radius": 0.34,
+                "levels": 4,
+                "forks": [3, 2, 2, 2],
+                "branches": [1, 1, 1, 0],
+                "angle": [38, 36, 34, 32],
+                "length": [1.0, 0.78, 0.70, 0.60],
+                "curve": [14, 20, 26, 30],
+                "sprout_from": 0.45,
+                "flare": 0.85,
+                "roots": 5,
+                "leaves": {
+                    "per_tip": 10,
+                    "along": 0.9,
+                    "along_count": 8,
+                    "length": 0.30,
+                    "width": 0.22,
+                    "spread": 65.0,
+                    "droop": 0.32,
+                    "depth": 2,
+                    "shape": "lobed"
+                },
+                "season": 0.35
+            })),
+            material: String::new(),
+            license: "CC0-1.0".into(),
+            author: "did:pixygon:quarry".into(),
+            origin: "seed".into(),
+            sockets: Vec::new(),
+            codex: String::new(),
+            concept: String::new(),
+            glb: None,
+            source: String::new(),
+            rest: false,
+            hang: None,
+            param_values: BTreeMap::new(),
+            variant_of: String::new(),
+        },
+        Submission {
+            title: "Nordic fjord diorama".into(),
+            description: "Coupled stream-power incised fjord diorama with alpine cliffs, sedimentary skirt walls, and glass water.".into(),
+            tags: vec!["landscape".into(), "fjord".into(), "alpine".into(), "diorama".into(), "terra".into()],
+            kind: "landscape".into(),
+            style: "nordic".into(),
+            package: "terra".into(),
+            export: String::new(),
+            args: Vec::new(),
+            recipe: Some(serde_json::json!({
+                "name": "nordic_fjord",
+                "seed": 2026,
+                "span_m": 1200.0,
+                "resolution": 80,
+                "relief": 320.0,
+                "sea_level": -14.0,
+                "cliff_hardness": 0.74,
+                "river_incision": 0.65,
+                "strata": 0.42,
+                "humidity": 0.62,
+                "latitude": 48.0,
+                "plinth_scale": 2.4
+            })),
+            material: String::new(),
+            license: "CC0-1.0".into(),
+            author: "did:pixygon:quarry".into(),
+            origin: "seed".into(),
+            sockets: Vec::new(),
+            codex: String::new(),
+            concept: String::new(),
+            glb: None,
+            source: String::new(),
+            rest: false,
+            hang: None,
+            param_values: BTreeMap::new(),
+            variant_of: String::new(),
+        },
+        Submission {
+            title: "Carved shrine pedestal".into(),
+            description: "Parametric fluted limestone and marble shrine pedestal with raycast top socket.".into(),
+            tags: vec!["pedestal".into(), "shrine".into(), "parametric".into(), "classical".into()],
+            kind: "pedestal".into(),
+            style: "classical".into(),
+            package: "chisel".into(),
+            export: String::new(),
+            args: Vec::new(),
+            recipe: Some(library::chisel_blank()["parametric_example"].clone()),
+            material: String::new(),
+            license: "CC0-1.0".into(),
+            author: "did:pixygon:quarry".into(),
+            origin: "seed".into(),
+            sockets: Vec::new(),
+            codex: String::new(),
+            concept: String::new(),
+            glb: None,
+            source: String::new(),
+            rest: false,
+            hang: None,
+            param_values: BTreeMap::new(),
+            variant_of: String::new(),
+        },
+    ];
+    for sub in showcase {
+        let title = sub.title.clone();
         match derive(&sub, data) {
             Ok(e) => println!("seeded {} ({})", e.design, e.title),
             Err(err) => eprintln!("seed '{title}' REFUSED: {err}"),
@@ -362,6 +485,8 @@ async fn handle(mut stream: TcpStream, app: Arc<App>) -> std::io::Result<()> {
                     source: String::new(),
                     rest: false,
                     hang: None,
+                    param_values: BTreeMap::new(),
+                    variant_of: get("variant_of"),
                 }
             } else {
                 match parse_submission(&body) {
@@ -605,6 +730,11 @@ mod tests {
         assert_eq!(
             split_artifact("5272b8f10550f094.lod2.glb"),
             Some(("5272b8f10550f094".into(), "glb".into()))
+        );
+        // the 4-panel diagnostic sheet
+        assert_eq!(
+            split_artifact("5272b8f10550f094.diag.png"),
+            Some(("5272b8f10550f094".into(), "png".into()))
         );
         // bare = the entry
         assert_eq!(

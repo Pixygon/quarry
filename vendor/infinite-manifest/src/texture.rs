@@ -13,11 +13,12 @@ use serde::{Deserialize, Serialize};
 
 /// The pattern kinds this spec version knows.
 pub const KINDS: &[&str] = &[
-    "fbm", "voronoi", "bricks", "checker", "wood", "veins", "flat",
+    "fbm", "voronoi", "bricks", "checker", "wood", "veins", "flat", "simplex", "cellular",
+    "strata", "weave", "brushed",
 ];
 
 /// Texture side-length cap — a manifest cannot make a browser bake 4K maps.
-pub const MAX_SIZE: u32 = 512;
+pub const MAX_SIZE: u32 = 1024;
 
 /// One procedural material: a pattern drives everything. The pattern's value
 /// (0–1 per texel) indexes the color ramp, lerps roughness/metallic between
@@ -105,6 +106,29 @@ fn size_default() -> u32 {
     256
 }
 
+impl Default for TextureRecipe {
+    fn default() -> Self {
+        Self {
+            kind: "fbm".to_string(),
+            scale: four(),
+            octaves: four_u(),
+            seed: 0,
+            colors: grey(),
+            roughness: rough_default(),
+            smoothness: None,
+            metallic: [0.0, 0.0],
+            height: 0.0,
+            ao: 0.0,
+            size: size_default(),
+            over: None,
+            mix: half_f(),
+            mask_scale: three(),
+            mask_seed: 0,
+            triplanar: 0.0,
+        }
+    }
+}
+
 impl TextureRecipe {
     /// The effective roughness band, honouring `smoothness` when given.
     pub fn rough_band(&self) -> [f32; 2] {
@@ -137,5 +161,26 @@ impl TextureRecipe {
             over.validate()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minimal_and_full_forms_parse_and_validate() {
+        let t: TextureRecipe = serde_json::from_str(r#"{ "kind": "fbm" }"#).unwrap();
+        t.validate().unwrap();
+        assert_eq!(t.size, 256);
+        let t: TextureRecipe = serde_json::from_str(
+            r#"{ "kind": "voronoi", "scale": 6, "seed": 3,
+                 "colors": [[0.4,0.4,0.42],[0.55,0.53,0.5]],
+                 "roughness": [0.95, 0.8], "height": 0.6, "ao": 0.5 }"#,
+        )
+        .unwrap();
+        t.validate().unwrap();
+        let bad: TextureRecipe = serde_json::from_str(r#"{ "kind": "plaid" }"#).unwrap();
+        assert!(bad.validate().is_err());
     }
 }

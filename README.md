@@ -15,36 +15,39 @@ a dependency. Lose the Quarry and every world rebuilds from recipes.
 ## The viewing room
 
 It is also the room the models are **looked at** in. `quarry.pixygon.io` in a
-browser is the one page every Chisel, Grove and Avatar model is opened,
-turned, judged and made in:
+browser is the one page every Chisel, Grove, Terra and Avatar model is opened,
+turned, inspected, judged and made in:
 
-- **Shelf** — search, a chip per supplier, a card per design.
+- **Shelf** — search, a chip per supplier (`Chisel`, `Grove`, `Terra`, `Avatar`), a card per design.
 - **Viewing table** — the actual `.glb` on a turntable you can turn, an
-  LOD0/1/2 switch that really swaps the file the engine would swap, a **Wind**
-  toggle that plays the wind the grower wrote into the vertex-colour alpha
-  (1 = rigid, so carved stone stands still — and says so), and **Concept
-  beside**, which splits the table and puts the Codex concept next to the
-  mesh.
-- **Ledger** — the measured facts, the recipe, the sockets, the provenance,
-  and a **verdict** (*matches · close, fix noted · not it*) with a one-line
-  note, kept **on the entry**, so a "not it" survives the browser that said it.
-- **Make** — a door each for Chisel (a library shape, its args, a material,
-  and whether to stand it on the ground; carved things get LOD1/LOD2 from
-  the same recipe at coarser meshing)
-  and Grove (a plant: its species in a form and as JSON, from blank or from
-  anything on the shelf, plus the **seed**, the **clock** — age in seasons,
-  season in the year — and whether it is **withered** — and something from
-  the shelf to **hang** at its sockets: a lantern at every fruit socket. The
-  placements are facts, the artifact stays the bare plant an importer
-  instances onto, and the table instances them the same way). **Avatar**'s door
-  takes a *manifested GLB* — the Portable Item Convention's own unit of
-  exchange, one file that is the whole item — and does not derive it: it
-  reads the file the way every consumer will, holds it to the convention
-  rule by rule (schema-1 manifest, a real slot, textures embedded,
-  metallic-roughness, a named skin for bodies and garments, metres, feet on
-  the ground), measures it, and keeps the bytes untouched. The checklist is
-  what the door shows, so an exporter learns exactly what is wrong. Both doors can **derive without publishing**, so you look before the
-  shelf gains anything.
+  LOD0/1/2 switch that really swaps the file the engine would swap, **Inspect**
+  (splits the stage to show the 4-panel orthographic + CoM + support polygon +
+  socket diagnostic proof sheet `.diag.png`), **Sockets** (live 3D cyan socket
+  gizmos), a **Wind** toggle that plays 4-channel hierarchical Grove wind
+  (`TEXCOORD_2` trunk & limb sway + `TEXCOORD_3` leaf flutter & phase, falling
+  back cleanly to vertex-colour alpha rigidity), and **Concept beside**, which
+  puts the Codex concept next to the mesh.
+- **Ledger** — the measured facts, automated **Diagnostics** (quality score,
+  grounding, CoM stability margin, floating islands, actionable warnings &
+  suggestions), the recipe, the sockets, the provenance (including `variant_of`
+  lineage), **Fork & tweak** (re-opens any shelved design in its studio door
+  with live parametric sliders), and a **verdict** (*matches · close, fix noted
+  · not it*) kept **on the entry**.
+- **Make** — four studio doors:
+  - **Chisel** — library shapes (including `fluted_column`) or raw/parametric
+    JSON models with live `$param` sliders, PBR material presets, physical
+    finishes, `moss`/`grime`/`weathering` controls, and raycast sockets (`top`,
+    `bottom`, `front`, `back`, `left`, `right`).
+  - **Grove** — species rules, seed, clock (`age`, `season`), `withered` state,
+    botanical leaf silhouettes (`ovate`, `lanceolate`, `serrated`, `lobed`,
+    `compound`, `needle`, `frond`, `scale`), azimuthal buttress `roots`, and
+    shelf items to **hang** at sockets.
+  - **Terra** — coupled uplift + stream-power river incision + competent alpine
+    cliffs + sedimentary cross-section skirt walls + glass water dioramas
+    (`LOD0`/`LOD1`/`LOD2` + measured `summit` socket).
+  - **Avatar** — checks a *manifested GLB* against the Portable Item Convention
+    rule by rule, measures it, and keeps the bytes untouched.
+  Every door can **derive without publishing**, so you look before the shelf gains anything.
 
 The page is rendered by this binary with every entry already in the HTML —
 a crawler and an answer engine get the store's actual contents, and the
@@ -58,8 +61,8 @@ JavaScript only adds the parts a page of HTML cannot do.
 | `GET /index.json` | index: motto, counts, kinds |
 | `GET /m/<design>` | the viewing room, opened on one model |
 | `GET /models` | every entry, facts included |
-| `GET /models/search?kind=column&h=5.2&tol=0.3&style=classical` | **ranked by fit** — for layout engines |
-| `GET /models/<design>.json` · `.glb` · `.png` | the entry, the artifact, the preview |
+| `GET /models/search?kind=column&h=5.2&tol=0.3&style=classical&supplier=&socket=&max_tris=&variant_of=&min_quality=` | **ranked by fit** — for layout engines & agents |
+| `GET /models/<design>.json` · `.glb` · `.png` · `.diag.png` | the entry, the artifact, the turntable, the 4-panel diagnostic sheet |
 | `GET /library` | what the Make door may offer: the shapes with the arity the library itself declares, its materials, the grower's blank recipe |
 | `POST /publish` | a submission (recipe + words) → derived, then stored. A body of `content-type: model/gltf-binary` is an avatar item: checked, measured, stored as it came; `?title=&tags=&style=&codex=` may add words the manifest lacks |
 | `POST /derive` | the same, **kept off the shelf** → served from `/derived/<design>.glb`, swept as it fills |

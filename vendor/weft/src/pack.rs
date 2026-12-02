@@ -147,3 +147,69 @@ pub fn link(
     verify_module(&module)?;
     Ok(module)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PrimOp, Term, Ty};
+
+    fn double_def() -> Def {
+        Def {
+            params: vec![Ty::Int],
+            ret: Ty::Int,
+            effects: BTreeSet::new(),
+            body: Term::Prim(PrimOp::Mul, vec![Term::Var(0), Term::Int(2)]),
+            pre: None,
+            post: None,
+        }
+    }
+
+    #[test]
+    fn packages_build_verify_and_link_by_hash() {
+        let pkg = Package::build("math-basics", vec![double_def()], vec![("double", 0)]).unwrap();
+        let double = pkg.export("double").expect("exported");
+        // A consumer module calls the package def BY HASH — no names on the wire.
+        let entry = Def {
+            params: vec![],
+            ret: Ty::Int,
+            effects: BTreeSet::new(),
+            body: Term::Call(double, vec![Term::Int(21)]),
+            pre: None,
+            post: None,
+        };
+        let module = link(&[pkg], vec![entry], 0).expect("links + verifies");
+        let out = crate::eval_call(&module, module.entry, vec![], 10_000).unwrap();
+        assert_eq!(out.value, crate::Value::Int(42));
+    }
+
+    #[test]
+    fn linking_is_a_set_union_no_diamond_problem() {
+        // Two packages exporting the SAME def (same hash) — linking dedups.
+        let a = Package::build("a", vec![double_def()], vec![("dbl", 0)]).unwrap();
+        let b = Package::build("b", vec![double_def()], vec![("twice", 0)]).unwrap();
+        assert_eq!(
+            a.export("dbl"),
+            b.export("twice"),
+            "same bytes, same identity"
+        );
+        let entry = Def {
+            params: vec![],
+            ret: Ty::Int,
+            effects: BTreeSet::new(),
+            body: Term::Call(a.export("dbl").unwrap(), vec![Term::Int(3)]),
+            pre: None,
+            post: None,
+        };
+        let m = link(&[a, b], vec![entry], 0).unwrap();
+        assert_eq!(m.defs.len(), 2, "one shared def + the entry");
+    }
+
+    #[test]
+    fn tampered_defs_are_refused() {
+        let mut pkg = Package::build("m", vec![double_def()], vec![("double", 0)]).unwrap();
+        // Flip the body of the stored def without re-keying it.
+        let key = *pkg.defs.keys().next().unwrap();
+        pkg.defs.get_mut(&key).unwrap().body = Term::Int(666);
+        assert!(pkg.verify().is_err(), "hash mismatch must be fatal");
+    }
+}

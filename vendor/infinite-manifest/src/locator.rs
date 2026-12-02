@@ -94,3 +94,46 @@ impl std::fmt::Display for Locator {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_full_locator() {
+        let l = Locator::parse("thread://market.pixygon.io/shops/bazaar@0#entry").unwrap();
+        assert_eq!(l.host, "market.pixygon.io");
+        assert_eq!(l.path, "shops/bazaar");
+        assert_eq!(l.when, Some(0));
+        assert_eq!(l.place.as_deref(), Some("entry"));
+    }
+
+    #[test]
+    fn parses_host_only_and_roundtrips() {
+        let l = Locator::parse("thread://archive.pixygon.io").unwrap();
+        assert_eq!(l.host, "archive.pixygon.io");
+        assert_eq!(l.path, "");
+        assert_eq!(l.to_string(), "thread://archive.pixygon.io");
+
+        let full = "thread://a.b/c/d@1850#x";
+        assert_eq!(Locator::parse(full).unwrap().to_string(), full);
+    }
+
+    #[test]
+    fn rejects_non_thread() {
+        assert!(Locator::parse("https://example.com").is_none());
+        assert!(Locator::parse("thread://").is_none());
+    }
+
+    #[test]
+    fn builds_well_known_urls() {
+        assert_eq!(
+            well_known_url("mydomain.com", ""),
+            "https://mydomain.com/.well-known/thread/world.json"
+        );
+        assert_eq!(
+            well_known_url("studio.example.org", "gallery"),
+            "https://studio.example.org/.well-known/thread/gallery/world.json"
+        );
+    }
+}

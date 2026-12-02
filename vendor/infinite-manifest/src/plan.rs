@@ -304,3 +304,42 @@ fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
     let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plan_is_a_bill_of_requirements_and_checks_itself() {
+        let p: Plan = serde_json::from_str(
+            r#"{ "name": "hall",
+                 "palette": { "style": "classical", "stone": "marble", "sky": "dusk" },
+                 "builds": [ { "shape": "disc", "r": 12, "material": "stone" } ],
+                 "needs": [
+                   { "kind": "column", "at": [8,0,0], "h": 5.2, "w": 0.9, "d": 0.9 },
+                   { "kind": "column", "at": [-8,0,0], "h": 5.2, "w": 0.9, "d": 0.9 }
+                 ],
+                 "spawns": [ { "at": [0,0,10] } ],
+                 "veils": [ { "at": [0,1.4,-11], "label": "Onward" } ],
+                 "lights": [ { "at": [0,3,0] } ] }"#,
+        )
+        .unwrap();
+        assert_eq!(p.needs.len(), 2);
+        assert!(p.needs[0].commission, "commissioning is the default");
+        assert!(p.check().is_empty(), "a sound plan: {:?}", p.check());
+
+        // A veil on top of the spawn, two columns in the same spot, no floor.
+        let bad: Plan = serde_json::from_str(
+            r#"{ "needs": [ { "kind": "column", "at": [0,0,0], "w": 1, "d": 1 },
+                            { "kind": "column", "at": [0.2,0,0], "w": 1, "d": 1 } ],
+                 "spawns": [ { "at": [0,0,0] } ],
+                 "veils": [ { "at": [0,1.4,1] } ] }"#,
+        )
+        .unwrap();
+        let found = bad.check();
+        assert!(found.iter().any(|f| f.contains("doorway")), "{found:?}");
+        assert!(found.iter().any(|f| f.contains("overlap")), "{found:?}");
+        assert!(found.iter().any(|f| f.contains("floor")), "{found:?}");
+        assert!(found.iter().any(|f| f.contains("dark")), "{found:?}");
+    }
+}

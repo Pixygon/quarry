@@ -248,3 +248,76 @@ pub fn quad() -> MeshData {
     m.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
     finish(m)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The builtins are the one geometry every world assumes without asking,
+    /// so `scale: [1,1,1]` must mean one metre for all of them.
+    #[test]
+    fn every_primitive_is_one_metre() {
+        for name in NAMES {
+            let m = mesh(name).expect(name);
+            let mut lo = [f32::MAX; 3];
+            let mut hi = [f32::MIN; 3];
+            for p in &m.positions {
+                for a in 0..3 {
+                    lo[a] = lo[a].min(p[a]);
+                    hi[a] = hi[a].max(p[a]);
+                }
+            }
+            for a in 0..3 {
+                let size = hi[a] - lo[a];
+                assert!(size <= 1.001, "{name} is {size:.3} across axis {a}");
+                assert!(
+                    (hi[a] + lo[a]).abs() < 0.001,
+                    "{name} is off-centre on axis {a}: {lo:?}..{hi:?}"
+                );
+            }
+            assert_eq!(m.uvs.len(), m.positions.len(), "{name}: a uv per vertex");
+            assert_eq!(m.normals.len(), m.positions.len(), "{name}: a normal per vertex");
+            assert_eq!(m.indices.len() % 3, 0, "{name}: whole triangles");
+        }
+        assert!(mesh("dodecahedron").is_none(), "unknown names are not invented");
+    }
+
+    /// Outside-out, like glTF. A primitive wound the other way is invisible
+    /// under back-face culling and looks like a missing object, not a bug.
+    #[test]
+    fn solid_primitives_wind_counter_clockwise_seen_from_outside() {
+        for name in ["cube", "sphere", "cylinder", "capsule"] {
+            let m = mesh(name).unwrap();
+            for tri in m.indices.chunks(3) {
+                let [a, b, c] = [
+                    m.positions[tri[0] as usize],
+                    m.positions[tri[1] as usize],
+                    m.positions[tri[2] as usize],
+                ];
+                let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let geo = [
+                    ab[1] * ac[2] - ab[2] * ac[1],
+                    ab[2] * ac[0] - ab[0] * ac[2],
+                    ab[0] * ac[1] - ab[1] * ac[0],
+                ];
+                // Compare against the direction from the centre to the face,
+                // not against a vertex normal: at a sphere's poles a whole ring
+                // of vertices shares one position, and their normals say more
+                // about the parameterisation than about which way the triangle
+                // faces. These shapes are convex and centred, so "outward" is
+                // simply "away from the origin".
+                let mid = [
+                    (a[0] + b[0] + c[0]) / 3.0,
+                    (a[1] + b[1] + c[1]) / 3.0,
+                    (a[2] + b[2] + c[2]) / 3.0,
+                ];
+                let dot = geo[0] * mid[0] + geo[1] * mid[1] + geo[2] * mid[2];
+                let area = (geo[0] * geo[0] + geo[1] * geo[1] + geo[2] * geo[2]).sqrt();
+                if area > 1e-6 {
+                    assert!(dot > 0.0, "{name}: a triangle faces inward at {mid:?}");
+                }
+            }
+        }
+    }
+}

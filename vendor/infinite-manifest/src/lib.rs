@@ -1170,3 +1170,369 @@ impl WorldManifest {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The two shipped example worlds must parse and validate — they are the
+    /// conformance fixtures (the "two linked pages" of the Thread).
+    fn load(rel: &str) -> Result<WorldManifest, ManifestError> {
+        let path = format!("{}/../../worlds/{rel}", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        WorldManifest::from_json(&text)
+    }
+
+    #[test]
+    fn example_archive_is_conformant() {
+        let m = load("codex-archive/world.json").unwrap();
+        assert_eq!(m.world.id, "codex-archive");
+        assert!(
+            m.placements.iter().any(|p| p.codex.is_some()),
+            "archive links Codex entries"
+        );
+        assert!(!m.portals.is_empty(), "archive links onward");
+    }
+
+    #[test]
+    fn example_market_is_conformant_and_links_back() {
+        let m = load("market/world.json").unwrap();
+        assert_eq!(m.world.id, "market");
+        // A product placement carries commerce data.
+        assert!(m.placements.iter().any(|p| p.data.get("price").is_some()));
+        // It portals back to the archive — the two worlds form a linked web.
+        let back = m.portals.iter().find_map(|p| Locator::parse(&p.to));
+        assert_eq!(back.map(|l| l.path), Some("codex-archive".to_string()));
+    }
+
+    #[test]
+    fn world_rules_default_off_and_round_trip() {
+        // Absent → a browser, not a game: every rule off.
+        let m: WorldManifest =
+            serde_json::from_str(r#"{"thread":"thread/0.1","world":{"id":"w","title":"W"}}"#)
+                .unwrap();
+        assert_eq!(m.environment.rules, WorldRules::default());
+        assert!(!m.environment.rules.survival && !m.environment.rules.combat);
+
+        let declared = WorldRules {
+            survival: true,
+            gathering: true,
+            combat: false,
+        };
+        let round: WorldRules =
+            serde_json::from_str(&serde_json::to_string(&declared).unwrap()).unwrap();
+        assert_eq!(round, declared);
+    }
+
+    #[test]
+    fn declarative_interaction_reads_clean() {
+        let json = r#"{
+            "label": "Chop",
+            "hits": 3,
+            "effects": [
+                { "give_item": { "item": "20100001", "count": 3 } },
+                "despawn",
+                { "message": "You chopped the old oak." },
+                { "effect": "leaves" }
+            ]
+        }"#;
+        let i: Interaction = serde_json::from_str(json).unwrap();
+        assert_eq!(i.label, "Chop");
+        assert_eq!(i.hits, 3);
+        assert_eq!(i.effects.len(), 4);
+        assert!(matches!(i.effects[1], InteractionEffect::Despawn));
+        assert!(
+            matches!(&i.effects[2], InteractionEffect::Message(m) if m == "You chopped the old oak.")
+        );
+
+        // Minimal authoring: just a label. hits defaults to 1, no effects.
+        let d: Interaction = serde_json::from_str(r#"{"label":"Pick"}"#).unwrap();
+        assert_eq!(d.hits, 1);
+        assert!(d.effects.is_empty());
+
+        // Round-trips through JSON unchanged.
+        let back: Interaction = serde_json::from_str(&serde_json::to_string(&i).unwrap()).unwrap();
+        assert_eq!(back.effects, i.effects);
+    }
+
+    #[test]
+    fn interaction_validation_rejects_empty_label() {
+        let json = r#"{
+            "thread":"thread/0.1",
+            "world":{"id":"w","title":"W"},
+            "prefabs":[{"id":"20100001","mesh":{"builtin":"cube"}}],
+            "placements":[{"prefab":"20100001","position":[0,0,0],
+                "interaction":{"label":"  "}}]
+        }"#;
+        let msg = WorldManifest::from_json(json).unwrap_err().to_string();
+        assert!(
+            msg.contains("empty label"),
+            "expected empty-label error, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn nested_placements_iterate_and_validate() {
+        // A table with a lamp on it — the child is authored relative to it.
+        let m = WorldManifest::from_json(
+            r#"{
+                "thread":"thread/0.1","world":{"id":"w","title":"W"},
+                "prefabs":[{"id":"20100001","mesh":{"builtin":"cube"}}],
+                "placements":[
+                    {"prefab":"20100001","position":[0,0,0],"children":[
+                        {"prefab":"20100001","position":[0,1,0]}
+                    ]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        // iter_tree flattens parent + child.
+        let all: Vec<_> = m.placements.iter().flat_map(|p| p.iter_tree()).collect();
+        assert_eq!(all.len(), 2);
+
+        // Validation recurses: a nested unknown prefab is caught.
+        let err = WorldManifest::from_json(
+            r#"{
+                "thread":"thread/0.1","world":{"id":"w","title":"W"},
+                "prefabs":[{"id":"20100001","mesh":{"builtin":"cube"}}],
+                "placements":[
+                    {"prefab":"20100001","position":[0,0,0],"children":[
+                        {"prefab":"99999999","position":[0,1,0]}
+                    ]}
+                ]
+            }"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("unknown prefab"),
+            "nested ref must validate: {err}"
+        );
+    }
+
+    #[test]
+    fn styles_cascade_by_type_class_id_with_specificity() {
+        let m = WorldManifest::from_json(
+            r##"{
+                "thread":"thread/0.1","world":{"id":"w","title":"W"},
+                "prefabs":[{"id":"20100001","mesh":{"builtin":"cube"}}],
+                "styles":[
+                    { "select":"tree",         "interaction": {"label":"Type"} },
+                    { "select":".harvestable", "interaction": {"label":"Class"} },
+                    { "select":"#hero",        "interaction": {"label":"Id"} }
+                ],
+                "placements":[
+                    {"prefab":"20100001","type":"tree","class":["harvestable"],"name":"hero","position":[0,0,0]},
+                    {"prefab":"20100001","type":"tree","position":[1,0,0]},
+                    {"prefab":"20100001","type":"rock","position":[2,0,0],"interaction":{"label":"Inline"}}
+                ]
+            }"##,
+        )
+        .unwrap();
+        let p = &m.placements;
+        // All three rules match p[0]; id (#hero) wins on specificity.
+        assert_eq!(m.computed_interaction(&p[0]).unwrap().label, "Id");
+        // Only the type rule matches p[1].
+        assert_eq!(m.computed_interaction(&p[1]).unwrap().label, "Type");
+        // Inline interaction always wins (like inline style=).
+        assert_eq!(m.computed_interaction(&p[2]).unwrap().label, "Inline");
+    }
+
+    /// Every world the main agent hosts (committed under `worlds/`) must parse
+    /// and validate through this reference implementation — the cross-check that
+    /// the server's generator and the browser's format agree.
+    #[test]
+    fn all_hosted_world_fixtures_are_conformant() {
+        let dir = format!("{}/../../worlds", env!("CARGO_MANIFEST_DIR"));
+        let mut n = 0;
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let wj = entry.path().join("world.json");
+            if wj.exists() {
+                let text = std::fs::read_to_string(&wj).unwrap();
+                WorldManifest::from_json(&text).unwrap_or_else(|e| panic!("{}: {e}", wj.display()));
+                n += 1;
+            }
+        }
+        assert!(
+            n >= 8,
+            "expected the hosted constellation fixtures, found {n}"
+        );
+    }
+
+    #[test]
+    fn rejects_dangling_prefab_reference() {
+        let bad = r#"{
+            "thread": "thread/0.1",
+            "world": { "id": "x", "title": "X" },
+            "placements": [{ "prefab": "60000001", "position": [0,0,0] }]
+        }"#;
+        match WorldManifest::from_json(bad) {
+            Err(ManifestError::Invalid(errs)) => {
+                assert!(errs.iter().any(|e| e.contains("unknown prefab")))
+            }
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn roundtrips_json() {
+        let m = load("market/world.json").unwrap();
+        let back = WorldManifest::from_json(&m.to_json()).unwrap();
+        assert_eq!(back.world.id, m.world.id);
+        assert_eq!(back.placements.len(), m.placements.len());
+    }
+
+    #[test]
+    fn presence_relay_list_prefers_relays_and_stays_backward_compatible() {
+        // Legacy world: only the singular `relay` → a one-element list.
+        let legacy: Presence = serde_json::from_str(r#"{ "relay": "wss://a/thread/w" }"#).unwrap();
+        assert_eq!(legacy.relay_list(), ["wss://a/thread/w"]);
+
+        // New world: a `relays` list with fallbacks.
+        let modern: Presence =
+            serde_json::from_str(r#"{ "relays": ["wss://a/thread/w", "wss://b/thread/w"] }"#)
+                .unwrap();
+        assert_eq!(
+            modern.relay_list(),
+            ["wss://a/thread/w", "wss://b/thread/w"]
+        );
+
+        // Both set (a world serving old + new browsers): merged, de-duplicated.
+        let both: Presence = serde_json::from_str(
+            r#"{ "relay": "wss://a/thread/w", "relays": ["wss://a/thread/w", "wss://b/thread/w"] }"#,
+        )
+        .unwrap();
+        assert_eq!(both.relay_list(), ["wss://a/thread/w", "wss://b/thread/w"]);
+
+        // Neither → solo.
+        let solo = Presence::default();
+        assert!(solo.relay_list().is_empty());
+    }
+
+    #[test]
+    fn presence_p2p_declares_rendezvous_with_optional_relay_fallback() {
+        // A P2P world names its rendezvous; relays[] may ride along as the Tier-2
+        // fallback when the mesh can't form.
+        let p2p: Presence = serde_json::from_str(
+            r#"{ "mode": "p2p", "rendezvous": "wss://rv.example/rtc/example.com/w",
+                 "relays": ["wss://a.example/thread/example.com/w"] }"#,
+        )
+        .unwrap();
+        assert_eq!(p2p.mode.as_deref(), Some("p2p"));
+        assert_eq!(
+            p2p.rendezvous.as_deref(),
+            Some("wss://rv.example/rtc/example.com/w")
+        );
+        assert_eq!(p2p.relay_list(), ["wss://a.example/thread/example.com/w"]);
+
+        // Absent stays absent — and doesn't serialize (old browsers see nothing new).
+        let relay_only: Presence =
+            serde_json::from_str(r#"{ "relays": ["wss://a/thread/w"] }"#).unwrap();
+        assert!(relay_only.rendezvous.is_none());
+        assert!(!serde_json::to_string(&relay_only)
+            .unwrap()
+            .contains("rendezvous"));
+    }
+
+    /// The four cases a consumer actually faces when deciding whether to hand a
+    /// world a relay. Written down because the obvious test — "is `presence`
+    /// present?" — passes a world that says `{"mode":"solo"}` and so ships a
+    /// room designed for people in silence. Key presence is an emitter's
+    /// business; whether a relay is *named* is the world's.
+    #[test]
+    fn what_a_world_can_do_beats_what_it_says() {
+        let p = |json: &str| serde_json::from_str::<Presence>(json).expect(json);
+
+        assert_eq!(p(r#"{}"#).effective_mode(), "solo");
+        assert_eq!(p(r#"{ "mode": "solo" }"#).effective_mode(), "solo");
+        // An empty list is the absence of a relay, not a considered choice.
+        assert_eq!(p(r#"{ "relays": [] }"#).effective_mode(), "solo");
+        // Nor is a blank string a relay — you cannot open a socket to "".
+        assert_eq!(p(r#"{ "relays": ["", "  "] }"#).effective_mode(), "solo");
+        assert_eq!(p(r#"{ "relays": ["wss://a"] }"#).effective_mode(), "relay");
+        // The legacy singular still counts as naming one.
+        assert_eq!(p(r#"{ "relay": "wss://a" }"#).effective_mode(), "relay");
+        assert_eq!(
+            p(r#"{ "rendezvous": "wss://r/rtc/k" }"#).effective_mode(),
+            "p2p"
+        );
+        // A relay outranks a rendezvous: it is the tier a browser must implement.
+        assert_eq!(
+            p(r#"{ "rendezvous": "wss://r/rtc/k", "relays": ["wss://a"] }"#).effective_mode(),
+            "relay"
+        );
+
+        // A declaration that contradicts the addresses loses, and says so.
+        let lying = p(r#"{ "mode": "relay" }"#);
+        assert_eq!(lying.effective_mode(), "solo", "it cannot host anyone");
+        assert!(lying.mode_disagrees());
+        let mislabelled = p(r#"{ "mode": "solo", "relays": ["wss://a"] }"#);
+        assert_eq!(mislabelled.effective_mode(), "relay");
+        assert!(mislabelled.mode_disagrees());
+        assert!(!p(r#"{ "mode": "relay", "relays": ["wss://a"] }"#).mode_disagrees());
+        assert!(
+            !p(r#"{}"#).mode_disagrees(),
+            "no claim is not a false claim"
+        );
+    }
+
+    /// A world manifest is **edited** by tools, not only read by browsers, and
+    /// an editor that drops what it doesn't understand deletes the future. The
+    /// browser rule ("ignore unknown fields") is safe because a browser throws
+    /// its parse away; a tool that reads, changes one thing and writes back
+    /// must carry the rest through untouched — including fields added by a
+    /// newer emitter than itself.
+    #[test]
+    fn a_round_trip_keeps_what_it_does_not_understand() {
+        let raw = r#"{
+            "thread": "thread/0.1",
+            "world": { "id": "w", "title": "W", "weather": "rain" },
+            "spawns": [{ "name": "e", "position": [0,0,0] }],
+            "presence": { "relays": ["wss://a"], "tempo": 90 },
+            "soundtrack": { "uri": "https://x/y.ogg", "loop": true }
+        }"#;
+        let m: WorldManifest = serde_json::from_str(raw).expect("parses");
+        let back = serde_json::to_value(&m).expect("serializes");
+
+        assert_eq!(
+            back["soundtrack"]["uri"], "https://x/y.ogg",
+            "a top-level stranger survives"
+        );
+        assert_eq!(
+            back["world"]["weather"], "rain",
+            "so does one inside `world`"
+        );
+        assert_eq!(back["presence"]["tempo"], 90, "and one inside `presence`");
+        // …and the fields it does understand are unharmed.
+        assert_eq!(back["world"]["id"], "w");
+        assert_eq!(back["presence"]["relays"][0], "wss://a");
+    }
+
+    /// The raw-JSON form must answer identically to the typed one, including
+    /// for the shapes a hand-written world actually contains — an absent key,
+    /// a null, an empty list, the legacy singular.
+    #[test]
+    fn the_json_form_of_the_presence_rule_agrees_with_the_typed_one() {
+        for raw in [
+            "null",
+            "{}",
+            r#"{ "mode": "solo" }"#,
+            r#"{ "relays": [] }"#,
+            r#"{ "relays": [""] }"#,
+            r#"{ "relays": ["wss://a"] }"#,
+            r#"{ "relay": "wss://a" }"#,
+            r#"{ "mode": "relay" }"#,
+            r#"{ "rendezvous": "wss://r/rtc/k" }"#,
+            r#"{ "rendezvous": "wss://r/rtc/k", "relays": ["wss://a"] }"#,
+            r#"{ "mode": "solo", "relays": ["wss://a"] }"#,
+        ] {
+            let value: serde_json::Value = serde_json::from_str(raw).expect(raw);
+            let typed: Presence = serde_json::from_str(raw).unwrap_or_default();
+            assert_eq!(
+                effective_mode_of(&value),
+                typed.effective_mode(),
+                "the two forms disagree about {raw}"
+            );
+        }
+    }
+}

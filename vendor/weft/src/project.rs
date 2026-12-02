@@ -223,3 +223,55 @@ fn term(t: &Term, depth: usize) -> String {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{hash_def, PrimOp, Term};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn a_projection_is_readable_and_deterministic() {
+        // inc(x) = x + 1 with a contract — the audit view a person would read.
+        let inc = Def {
+            params: vec![Ty::Int],
+            ret: Ty::Int,
+            effects: BTreeSet::new(),
+            body: Term::Prim(PrimOp::Add, vec![Term::Var(0), Term::Int(1)]),
+            pre: Some(Term::Prim(PrimOp::Le, vec![Term::Int(0), Term::Var(0)])),
+            post: Some(Term::Prim(PrimOp::Lt, vec![Term::Var(1), Term::Var(0)])),
+        };
+        let h = hash_def(&inc);
+        let m = Module::build(vec![inc], 0).unwrap();
+        let text = module(&m);
+        assert!(text.contains("def (a: Int) -> Int"), "{text}");
+        assert!(text.contains("requires (0 <= a)"), "{text}");
+        // post binds params + result: result is the innermost binder `b`.
+        assert!(text.contains("ensures (a < b)"), "{text}");
+        assert!(text.contains("(a + 1)"), "{text}");
+        assert!(text.contains(&h.to_string()), "cited by hash");
+        assert_eq!(text, module(&m), "same module, same projection, always");
+    }
+
+    #[test]
+    fn effects_and_lets_render_with_generated_names() {
+        let d = Def {
+            params: vec![Ty::Int],
+            ret: Ty::Action,
+            effects: BTreeSet::from([crate::EffectKind::Notify]),
+            body: Term::Let(
+                Box::new(Term::Prim(PrimOp::ToText, vec![Term::Var(0)])),
+                Box::new(Term::Effect(
+                    crate::EffectKind::Notify,
+                    [("text".to_string(), Term::Var(0))].into(),
+                )),
+            ),
+            pre: None,
+            post: None,
+        };
+        let text = def(&d);
+        assert!(text.contains("effects: notify"), "{text}");
+        assert!(text.contains("let b = text(a) in"), "{text}");
+        assert!(text.contains("notify{text: b}"), "{text}");
+    }
+}

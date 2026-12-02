@@ -4,16 +4,34 @@ All notable changes to **Quarry**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.11.1] — 2026-10-02
+## [0.12.0] — 2026-12-02
 
-_The store now survives redeploys instead of being wiped each time._
+_Quarry adds a Terra landscape-diorama door, automated model diagnostics, and fork-and-tweak parametric editing._
+
+### Added
+- Added a new Terra door to the Make room for building landscape dioramas: coupled uplift and stream-power river incision, competent alpine cliffs, sedimentary cross-section skirt walls, and glass water — complete with LOD0/1/2 meshes and a measured 'summit' socket for stacking other models on top.
+- Added automated Diagnostics to every entry's Ledger: a quality score, grounding and centre-of-mass stability checks, floating-island detection, and actionable warnings and suggestions — plus a new 4-panel orthographic + CoM + socket diagnostic proof sheet (.diag.png) you can view alongside the turntable.
+- Added 'Fork & tweak' on the Ledger, which reopens any shelved design in its original studio door with live parametric sliders so you can derive a variant without starting from scratch. Forked entries now record which design they came from (variant_of) and it's visible in the Ledger's provenance.
+- The viewing table now has an Inspect mode showing the diagnostic proof sheet alongside the model, and live 3D cyan Sockets gizmos, making it much easier to see grounding, balance, and attachment points at a glance.
+- Chisel's carving door now supports raw/parametric JSON models with live sliders for $param values, more PBR material presets and physical finishes, moss/grime/weathering controls, and raycast sockets on all six faces (top, bottom, front, back, left, right), plus a new fluted_column library shape.
+- Grove's growing door now offers botanical leaf silhouette choices (ovate, lanceolate, serrated, lobed, compound, needle, frond, scale) and azimuthal buttress roots for more varied, realistic trees.
+
+### Changed
+- The Shelf now shows a fourth supplier chip, Terra, alongside Chisel, Grove and Avatar, and model pages/APIs expose the new .diag.png diagnostic sheet alongside the existing .glb/.json/.png artifacts.
+
+### Improved
+- Grove wind is now driven by richer 4-channel hierarchical animation data (trunk & limb sway plus leaf flutter & phase) when a model provides it, falling back cleanly to the old rigidity toggle otherwise.
+- The model search API gained new filters — supplier, socket, max_tris, variant_of, and min_quality — so layout engines and agents can find models by attachment points, triangle budget, lineage, or measured quality, not just dimensions and style.
+
+Codex impact: proj-quarry, sys-chisel, sys-grove, sys-terra
+
+## [0.11.1] — 2026-10-02
 
 ### Changed
 - The republish-groves script is now only needed to populate a fresh store, rather than being a required step after every single deploy.
 
 ### Fixed
 - The store is now backed by persistent storage and survives redeploys. Previously, every redeploy wiped the store, losing grown designs, verdicts, and other data that wasn't a reseeded starter; now that data stays put across deploys.
-
 
 ## [0.11.0] — 2026-10-02
 
@@ -27,7 +45,6 @@ _The store now survives redeploys instead of being wiped each time._
 ### Fixed
 - Hidden elements in the Maker now reliably disappear regardless of their normal display style, fixing a case where the material selector could remain visible while editing a raw model.
 
-
 ## [0.10.0] — 2026-10-02
 
 ### Added
@@ -39,7 +56,6 @@ _The store now survives redeploys instead of being wiped each time._
 - Single primitive shapes (boxes, cylinders, cones, capsules, spheres, ellipsoids, and tori) are now meshed with exact analytic geometry instead of the general surface-nets carving pipeline. This produces far fewer triangles with crisp, exact rounding and normals for simple parts, while more complex carved shapes are unaffected.
 - Exported glTF files now support up to three extra UV channels (TEXCOORD_1 through TEXCOORD_3) where needed, and base-color textures with transparent holes (e.g. leaf cards, impostor atlases) are now correctly marked as alpha-cutout materials so renderers don't fill in the holes.
 
-
 ## [0.9.0] — 2026-09-28
 
 ### Added
@@ -48,14 +64,12 @@ _The store now survives redeploys instead of being wiped each time._
 - The 3D preview for grove designs now renders hung items (like lanterns) placed on the tree in the live viewer, matching exactly what an importer would see.
 - The publishing form for grove recipes now has a 'Hang at the sockets' section, letting you pick any published design, choose which socket kind to attach it to (fruit, tip, or bloom), and control count, scale, drop, and spin — all without editing raw JSON.
 
-
 ## [0.8.0] — 2026-09-27
 
 ### Added
 - Carved shapes made with Chisel now automatically get two lower-detail levels (LOD1/LOD2), generated from the same recipe at coarser meshing. Distant objects render with dramatically fewer triangles while keeping the same design identity, and LOD switching on the turntable now actually swaps geometry.
 - Chisel submissions can now be told to "rest on the ground" — for library shapes that are centred by default (block, cylinder, sphere, capsule, cone, torus, bowl), this stands the carving on its base instead of half-burying it when placed. The Make door pre-checks this option automatically for shapes that need it, and it's part of the recipe so existing designs are unaffected.
 - Documentation added covering the Avatar system's current state and roadmap, and findings on Chisel's primitive shapes (including a known issue with the bowl shape's hollow rendering incorrectly, now marked as "not it" on the live shelf).
-
 
 ## [0.7.0] — 2026-09-27
 
@@ -67,7 +81,6 @@ _The store now survives redeploys instead of being wiped each time._
 - Publishing an avatar item auto-fills its title, description, kind, tags, and linked Codex concept straight from the item's own manifest, so you no longer need to supply that information separately unless you want to override it.
 - The upload size limit is now higher (64MB instead of 8MB) specifically for GLB uploads, since avatar items with embedded textures are much larger than ordinary recipes.
 - The Make page's Avatar door now shows a live checklist of convention rules against an uploaded GLB instead of just being marked as unavailable.
-
 
 ## [0.6.0] — 2026-09-27
 
@@ -81,7 +94,6 @@ _The store now survives redeploys instead of being wiped each time._
 ### Improved
 - Design hashing for grown recipes is now more stable: floating-point noise is rounded away everywhere (including inside nested species rules like leaves, bloom, fruit and wither curves), and fields left at their default no longer change a design's identity — even when a new rule is added later. This means republishing an existing tree, or upgrading Grove, won't silently fork or orphan existing designs.
 
-
 ## [0.5.1] — 2026-09-26
 
 ### Changed
@@ -89,5 +101,3 @@ _The store now survives redeploys instead of being wiped each time._
 
 ### Security
 - Fixed a page-rendering issue where a specially crafted title or description in a published design could break out of the embedded data script and inject markup into the page. All embedded JSON is now escaped so it can no longer terminate its containing script tag.
-
-

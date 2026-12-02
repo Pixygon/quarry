@@ -164,3 +164,48 @@ pub fn value_to_json(v: &Value) -> J {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_decodes_by_type_and_encodes_plainly() {
+        let ty = Ty::Record(
+            [
+                ("n".to_string(), Ty::Int),
+                ("f".to_string(), Ty::Fix),
+                ("t".to_string(), Ty::Text),
+                ("xs".to_string(), Ty::List(Box::new(Ty::Bool))),
+            ]
+            .into(),
+        );
+        let v = value_from_json(
+            &ty,
+            &json!({"n": 3, "f": 1.5, "t": "hi", "xs": [true]}),
+            "in",
+        )
+        .unwrap();
+        assert_eq!(
+            value_to_json(&v),
+            json!({"n": 3, "f": 1.5, "t": "hi", "xs": [true]})
+        );
+        assert!(
+            value_from_json(&ty, &json!({"n": 3.5, "f": 1, "t": "", "xs": []}), "in")
+                .unwrap_err()
+                .contains("expected an integer")
+        );
+        assert!(value_from_json(
+            &ty,
+            &json!({"n": 3, "f": 1, "t": "", "xs": [], "zz": 1}),
+            "in"
+        )
+        .unwrap_err()
+        .contains("unexpected field 'zz'"));
+        assert!(
+            value_from_json(&ty, &json!({"n": 3, "f": 1, "xs": []}), "in")
+                .unwrap_err()
+                .contains("missing field 't'")
+        );
+    }
+}

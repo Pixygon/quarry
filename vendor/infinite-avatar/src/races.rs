@@ -157,3 +157,75 @@ pub fn biology_catalog() -> AvatarCatalog {
     }
     cat
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AvatarSpec, SlotCategory};
+
+    #[test]
+    fn four_canonical_races() {
+        assert_eq!(CanonicalRace::ALL.len(), 4);
+        assert_eq!(canonical_races().len(), 4);
+        assert_eq!(CanonicalRace::Hedningr.name(), "Hedningr");
+        assert_eq!(CanonicalRace::Hedningr.slug(), "reptillian");
+        assert_eq!(CanonicalRace::Draumander.slug(), "skyfolk");
+    }
+
+    #[test]
+    fn hedningr_is_a_reptile_body() {
+        let mut spec = AvatarSpec::new();
+        CanonicalRace::Hedningr.race_mode().apply_to(&mut spec);
+        assert_eq!(spec.get(AvatarSlot::SkinType), ids::SKIN_SCALE);
+        assert!(spec.has(AvatarSlot::Tail));
+        assert!(spec.has(AvatarSlot::Claws));
+        assert!(spec.has(AvatarSlot::Horns));
+        // Reptiles have no wings.
+        assert!(!spec.has(AvatarSlot::Wings));
+    }
+
+    #[test]
+    fn draumander_has_wings() {
+        let mut spec = AvatarSpec::new();
+        CanonicalRace::Draumander.race_mode().apply_to(&mut spec);
+        assert!(spec.has(AvatarSlot::Wings));
+        assert_eq!(spec.get(AvatarSlot::Snout), ids::SNOUT_BEAK);
+    }
+
+    #[test]
+    fn humen_is_baseline() {
+        let mut spec = AvatarSpec::new();
+        CanonicalRace::Humen.race_mode().apply_to(&mut spec);
+        // Only the baseline skin; no tail/claws/wings/horns.
+        assert_eq!(spec.get(AvatarSlot::SkinType), ids::SKIN_SMOOTH);
+        for s in [
+            AvatarSlot::Tail,
+            AvatarSlot::Claws,
+            AvatarSlot::Wings,
+            AvatarSlot::Horns,
+            AvatarSlot::Coat,
+        ] {
+            assert!(!spec.has(s), "Humen should not have {s:?}");
+        }
+    }
+
+    #[test]
+    fn all_race_defaults_are_biology_and_resolve_in_catalog() {
+        let cat = biology_catalog();
+        for race in canonical_races() {
+            let mut spec = AvatarSpec::new();
+            race.apply_to(&mut spec);
+            for (slot, id) in spec.iter() {
+                assert_eq!(
+                    slot.category(),
+                    SlotCategory::Biology,
+                    "race default in non-biology slot"
+                );
+                assert!(
+                    cat.get(StructuredId(id)).is_some(),
+                    "part {id} not in biology catalog"
+                );
+            }
+        }
+    }
+}

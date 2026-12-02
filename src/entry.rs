@@ -79,6 +79,12 @@ pub struct Submission {
     /// with its lanterns is a different design from the bare tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hang: Option<Hang>,
+    /// Concrete overrides for `$param` expressions inside `recipe`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub param_values: BTreeMap<String, f64>,
+    /// Optional lineage pointer when forked & tweaked from an existing design.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub variant_of: String,
 }
 
 /// What hangs where. `design` is a Quarry design on the shelf; the rest is
@@ -145,6 +151,12 @@ pub struct Recipe {
     /// What hangs at the sockets, and how.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hang: Option<Hang>,
+    /// Extracted parametric schema when `recipe` declares `"params"` or `$ident` expressions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, chisel::params::ParamSpec>,
+    /// Concrete parameter overrides applied to `recipe`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub param_values: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -188,6 +200,12 @@ pub struct Facts {
     /// design at these, exactly as the table does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hung: Option<Hung>,
+    /// Automated geometric & physical health report from the Chisel critic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<chisel::critic::CritiqueReport>,
+    /// URL to the 4-panel orthographic + CoM + socket diagnostic sheet (`.diag.png`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub diagnostic_sheet: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -257,10 +275,13 @@ pub struct Entry {
     pub license: String,
     pub author: String,
     pub origin: String,
-    /// Which system made it: `chisel` (carved), `grove` (grown), `avatar`.
+    /// Which system made it: `chisel` (carved), `grove` (grown), `terra` (landscape), `avatar`.
     /// Derived from the package, stored so nobody has to re-derive it.
     #[serde(default)]
     pub supplier: String,
+    /// Optional design id this entry was forked and tweaked from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub variant_of: String,
     #[serde(default)]
     pub codex: String,
     #[serde(default)]
@@ -273,10 +294,11 @@ pub struct Entry {
     pub derived_at: u64,
 }
 
-/// Which of the three systems a package comes from.
+/// Which of the four systems a package comes from.
 pub fn supplier_of(package: &str) -> &'static str {
     match package {
         "grove" => "grove",
+        "terra" => "terra",
         "avatar" => "avatar",
         _ => "chisel",
     }
@@ -308,13 +330,16 @@ pub fn derive_scratch(sub: &Submission, scratch: &Path, shelf: &Path) -> Result<
 }
 
 /// Keep the scratch drawer from becoming a shelf nobody swept: oldest
-/// designs out first, by the mtime of their `.glb`.
+/// designs out first, by the mtime of their primary `.glb`.
 fn sweep(scratch: &Path, keep: usize) {
     let mut glbs: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(scratch)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".glb"))
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.ends_with(".glb") && !name.contains(".lod")
+        })
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     if glbs.len() <= keep {
@@ -325,6 +350,11 @@ fn sweep(scratch: &Path, keep: usize) {
         let _ = std::fs::remove_file(path);
         for ext in ["png", "json"] {
             let _ = std::fs::remove_file(path.with_extension(ext));
+        }
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+            for suffix in ["diag.png", "lod1.glb", "lod2.glb", "lod3.glb"] {
+                let _ = std::fs::remove_file(scratch.join(format!("{stem}.{suffix}")));
+            }
         }
     }
 }
@@ -338,10 +368,23 @@ fn make(sub: &Submission, dir: &Path, shelf: &Path, url: &str, shelve: bool) -> 
     if sub.title.trim().is_empty() && sub.package != "avatar" {
         return Err("a model needs a title".into());
     }
-    // Two suppliers so far: the built-in Weft modelling library (carved,
-    // inorganic) and Grove (grown: trees and what hangs on them). Third-party
-    // wpm packages come later. Sockets are MEASURED where the recipe yields
-    // them (a grown tree ends in tips); declared ones are kept otherwise.
+    let mut extracted_params: BTreeMap<String, chisel::params::ParamSpec> = BTreeMap::new();
+    let resolved_recipe: Option<serde_json::Value> = match sub.package.as_str() {
+        "chisel" | "grove" | "terra" => match &sub.recipe {
+            Some(raw) => {
+                extracted_params = chisel::params::extract_params(raw);
+                let resolved = if !extracted_params.is_empty() || !sub.param_values.is_empty() {
+                    chisel::params::apply_params(raw, &sub.param_values)?
+                } else {
+                    raw.clone()
+                };
+                Some(resolved)
+            }
+            None => None,
+        },
+        _ => sub.recipe.clone(),
+    };
+
     let mut life: Option<Life> = None;
     let mut hung: Option<Hung> = None;
     let mut hung_thing: Option<(chisel::model::Built, Vec<grove::Placement>)> = None;
@@ -355,7 +398,7 @@ fn make(sub: &Submission, dir: &Path, shelf: &Path, url: &str, shelve: bool) -> 
                 // arguments, or the model itself — Chisel's own format, the
                 // carving steps and their materials, as an agent writes it.
                 let model = if sub.package == "chisel" {
-                    let value = sub.recipe.clone().ok_or("a chisel submission carries its model in `recipe`")?;
+                    let value = resolved_recipe.clone().ok_or("a chisel submission carries its model in `recipe`")?;
                     let model: infinite_manifest::model::Model = serde_json::from_value(value).map_err(|e| format!("not a Chisel model: {e}"))?;
                     if model.nodes.is_empty() || model.nodes.len() > MAX_CHISEL_NODES {
                         return Err(format!("a model has 1 to {MAX_CHISEL_NODES} carving steps"));
@@ -385,11 +428,12 @@ fn make(sub: &Submission, dir: &Path, shelf: &Path, url: &str, shelve: bool) -> 
                     }
                     lods.push(chisel::model::build(&coarse)?);
                 }
+                let mut lift = 0.0f32;
                 if sub.rest {
                     // One shift for every level, measured off LOD0, so they
                     // stay in register.
                     let (min, _) = built.bounds();
-                    let lift = -min[1];
+                    lift = -min[1];
                     for b in std::iter::once(&mut built).chain(lods.iter_mut()) {
                         for p in &mut b.parts {
                             for v in &mut p.mesh.positions {
@@ -398,13 +442,38 @@ fn make(sub: &Submission, dir: &Path, shelf: &Path, url: &str, shelve: bool) -> 
                         }
                     }
                 }
-                (built, sub.sockets.clone(), lods)
+                let mut merged_sockets: Vec<Socket> = chisel::model::compute_sockets(&model, &built)
+                    .into_iter()
+                    .zip(model.sockets.iter())
+                    .map(|((mut at, name), ms)| {
+                        if ms.ray.is_empty() && sub.rest {
+                            at[1] += lift;
+                        }
+                        Socket {
+                            kind: match ms.ray.as_str() {
+                                "top" | "" => "surface".into(),
+                                other => other.into(),
+                            },
+                            name,
+                            at,
+                            size: [0.0; 3],
+                        }
+                    })
+                    .collect();
+                for s in &sub.sockets {
+                    if let Some(existing) = merged_sockets.iter_mut().find(|x| x.name == s.name) {
+                        *existing = s.clone();
+                    } else {
+                        merged_sockets.push(s.clone());
+                    }
+                }
+                (built, merged_sockets, lods)
             }
             "grove" => {
                 // A plant is a species, a seed and a clock — one flat object
                 // in the submission, exactly as a `.grow.json` spells it. The
                 // grower reads it; the Quarry does not second-guess the shape.
-                let value = sub.recipe.clone().ok_or("a grove submission carries its grow recipe in `recipe`")?;
+                let value = resolved_recipe.clone().ok_or("a grove submission carries its grow recipe in `recipe`")?;
                 let planting = grove::Planting::from_value(&value)?;
                 let grown = grove::grow_planting(&planting)?;
                 let sockets = grown
@@ -446,6 +515,34 @@ fn make(sub: &Submission, dir: &Path, shelf: &Path, url: &str, shelve: bool) -> 
                 }
                 (grown.built, sockets, grown.lods)
             }
+            "terra" => {
+                let value = resolved_recipe.clone().ok_or("a terra submission carries its diorama recipe in `recipe`")?;
+                let terra_recipe: chisel::terrain::TerraDioramaRecipe =
+                    serde_json::from_value(value).map_err(|e| format!("not a Terra diorama recipe: {e}"))?;
+                let built = chisel::terrain::build_diorama(&terra_recipe, 1)?;
+                let lod1 = chisel::terrain::build_diorama(&terra_recipe, 2)?;
+                let lod2 = chisel::terrain::build_diorama(&terra_recipe, 4)?;
+                let mut merged_sockets = Vec::new();
+                if let Some(terrain_part) = built.parts.iter().find(|p| p.name == "terrain").or_else(|| built.parts.first()) {
+                    if let Some(&peak) = terrain_part.mesh.positions.iter().max_by(|a, b| a[1].total_cmp(&b[1])) {
+                        let pad = (terra_recipe.plinth_scale.clamp(0.25, 40.0) * 0.1).max(0.1);
+                        merged_sockets.push(Socket {
+                            name: "summit".into(),
+                            at: peak,
+                            kind: "surface".into(),
+                            size: [pad; 3],
+                        });
+                    }
+                }
+                for s in &sub.sockets {
+                    if let Some(existing) = merged_sockets.iter_mut().find(|x| x.name == s.name) {
+                        *existing = s.clone();
+                    } else {
+                        merged_sockets.push(s.clone());
+                    }
+                }
+                (built, merged_sockets, vec![lod1, lod2])
+            }
             "avatar" => {
                 // Not derived: checked. The file is the item, the convention
                 // is the recipe it has to keep, and the bytes are stored
@@ -476,7 +573,7 @@ fn make(sub: &Submission, dir: &Path, shelf: &Path, url: &str, shelve: bool) -> 
                 (checked.built, Vec::new(), Vec::new())
             }
             other => {
-                return Err(format!("unknown package '{other}' — 'weft-model', 'grove' and 'avatar' are available in this Quarry"));
+                return Err(format!("unknown package '{other}' — 'weft-model', 'chisel', 'grove', 'terra' and 'avatar' are available in this Quarry"));
             }
         };
     let glb = match original {
@@ -494,20 +591,35 @@ fn make(sub: &Submission, dir: &Path, shelf: &Path, url: &str, shelve: bool) -> 
         std::fs::write(dir.join(&file), &lod_glb).map_err(|e| format!("cannot store lod: {e}"))?;
         lods.push(format!("{url}/{file}"));
     }
+
+    let diag = chisel::critic::critique(&built);
+    let sock_refs: Vec<([f32; 3], &str)> = sockets
+        .iter()
+        .take(16)
+        .map(|s| (s.at, s.name.as_str()))
+        .collect();
     let preview_opts = chisel::preview::PreviewOptions { width: 384, height: 384, views: 3, ..Default::default() };
     let png_path = dir.join(format!("{design}.png"));
-    match &hung_thing {
+    let diag_path = dir.join(format!("{design}.diag.png"));
+    let diag_bytes = match &hung_thing {
         // The turntable shows the tree WITH its lanterns — that is what a
         // person judges against the concept — while the stored glb stays
         // the bare plant an importer instances onto.
         Some((thing, placements)) => {
             let shown = compose(&built, thing, placements);
             let _ = chisel::preview::write_png(&shown, preview_opts, &png_path.to_string_lossy());
+            chisel::preview::render_diagnostic_png(&shown, &sock_refs, &diag, 288)
         }
         None => {
             let _ = chisel::preview::write_png(&built, preview_opts, &png_path.to_string_lossy());
+            chisel::preview::render_diagnostic_png(&built, &sock_refs, &diag, 288)
         }
-    }
+    };
+    let diagnostic_sheet = if !diag_bytes.is_empty() && std::fs::write(&diag_path, &diag_bytes).is_ok() {
+        format!("{url}/{design}.diag.png")
+    } else {
+        String::new()
+    };
 
     let (min, max) = built.bounds();
     let size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
@@ -533,29 +645,41 @@ fn make(sub: &Submission, dir: &Path, shelf: &Path, url: &str, shelve: bool) -> 
             }
         }
     }
+    let effective_kind = if !sub.kind.is_empty() {
+        sub.kind.clone()
+    } else if sub.package == "grove" {
+        "tree".into()
+    } else if sub.package == "terra" {
+        "landscape".into()
+    } else if item.is_some() {
+        m_str("kind")
+    } else {
+        sub.export.clone()
+    };
+    let stored_recipe = if item.is_some() {
+        manifest.clone()
+    } else if !extracted_params.is_empty() {
+        sub.recipe.as_ref().cloned().map(canonical_numbers)
+    } else {
+        canonical_recipe(sub)
+    };
     let entry = Entry {
         design: design.clone(),
         title: if !sub.title.trim().is_empty() { sub.title.clone() } else { m_str("title") },
         description: if !sub.description.is_empty() { sub.description.clone() } else { m_str("description") },
         tags,
-        kind: if !sub.kind.is_empty() {
-            sub.kind.clone()
-        } else if sub.package == "grove" {
-            "tree".into()
-        } else if item.is_some() {
-            m_str("kind")
-        } else {
-            sub.export.clone()
-        },
+        kind: effective_kind.clone(),
         style: sub.style.clone(),
         recipe: Recipe {
             package: sub.package.clone(),
             export: sub.export.clone(),
             args: sub.args.clone(),
             material: sub.material.clone(),
-            recipe: if item.is_some() { manifest.clone() } else { canonical_recipe(sub) },
+            recipe: stored_recipe,
             rest: sub.rest,
             hang: sub.hang.clone(),
+            params: extracted_params,
+            param_values: sub.param_values.clone(),
         },
         artifact: Artifact {
             url: format!("{url}/{design}.glb"),
@@ -572,17 +696,20 @@ fn make(sub: &Submission, dir: &Path, shelf: &Path, url: &str, shelve: bool) -> 
             front: "+z".into(),
             parts: built.parts.len(),
             materials: built.parts.iter().map(|p| p.name.clone()).collect(),
-            collider: collider_for(size, &sub.kind),
+            collider: collider_for(size, &effective_kind),
             sockets,
             life,
             item,
             hung,
+            diagnostics: Some(diag),
+            diagnostic_sheet,
         },
         preview: format!("{url}/{design}.png"),
         license: sub.license.clone(),
         author: sub.author.clone(),
         origin: sub.origin.clone(),
         supplier: supplier_of(&sub.package).to_string(),
+        variant_of: kept(&sub.variant_of, |e| &e.variant_of),
         // The manifest names the Codex entry the item IS; that is the concept
         // to judge it against unless somebody attached a different one.
         codex: {
@@ -648,13 +775,36 @@ fn design_id(sub: &Submission) -> String {
     sha256_hex(canonical.to_string().as_bytes())[..16].to_string()
 }
 
-/// A grow recipe reduced to what it actually says: parsed, then every field
-/// equal to the grower's default dropped. Two spellings of one tree (terse,
-/// exhaustive) are one design — and a new recipe field with a default does
-/// not fork every existing design (the 2026-09-26 `leaves` lesson).
+/// Resolve `$param` expressions when present, leaving non-parametric recipes
+/// completely untouched so existing design hashes never shift.
+fn resolved_recipe_value(sub: &Submission) -> Option<serde_json::Value> {
+    let raw = sub.recipe.as_ref()?;
+    if !chisel::params::extract_params(raw).is_empty() || !sub.param_values.is_empty() {
+        chisel::params::apply_params(raw, &sub.param_values).ok()
+    } else {
+        Some(raw.clone())
+    }
+}
+
+/// A grow or terra recipe reduced to what it actually says: parsed, then every
+/// field equal to the generator's default dropped. Two spellings of one tree
+/// or landscape (terse, exhaustive) are one design — and a new recipe field
+/// with a default does not fork every existing design (the 2026-09-26 `leaves` lesson).
 fn canonical_recipe(sub: &Submission) -> Option<serde_json::Value> {
     if sub.package == "chisel" {
-        return canonical_model(sub.recipe.as_ref()?);
+        return canonical_model(&resolved_recipe_value(sub)?);
+    }
+    if sub.package == "terra" {
+        let r: chisel::terrain::TerraDioramaRecipe =
+            serde_json::from_value(resolved_recipe_value(sub)?).ok()?;
+        let full = canonical_numbers(serde_json::to_value(r).ok()?);
+        let defaults =
+            canonical_numbers(serde_json::to_value(chisel::terrain::TerraDioramaRecipe::default()).ok()?);
+        let (Some(mut obj), Some(def)) = (full.as_object().cloned(), defaults.as_object()) else {
+            return Some(full);
+        };
+        obj.retain(|k, v| def.get(k) != Some(v));
+        return Some(serde_json::Value::Object(obj));
     }
     if sub.package != "grove" {
         return None;
@@ -664,7 +814,7 @@ fn canonical_recipe(sub: &Submission) -> Option<serde_json::Value> {
     // already says. `seed` and `age` stay in when they are set, because a
     // different individual or a sapling IS a different design; a field the
     // grower gained yesterday, left at its default, is not.
-    let p = grove::Planting::from_value(sub.recipe.as_ref()?).ok()?;
+    let p = grove::Planting::from_value(&resolved_recipe_value(sub)?).ok()?;
     let full = strip_blank(canonical_numbers(p.to_value()));
     let defaults = strip_blank(canonical_numbers(grove::Planting::default().to_value()));
     let (Some(mut obj), Some(def)) = (full.as_object().cloned(), defaults.as_object()) else {
@@ -715,7 +865,11 @@ fn canonical_model(value: &serde_json::Value) -> Option<serde_json::Value> {
         .iter()
         .map(|m| strip(canonical_numbers(serde_json::to_value(m).unwrap_or_default()), &blank_mat))
         .collect();
-    Some(serde_json::json!({ "name": model.name, "nodes": nodes, "materials": materials }))
+    let mut out = serde_json::json!({ "name": model.name, "nodes": nodes, "materials": materials });
+    if !model.sockets.is_empty() {
+        out["sockets"] = canonical_numbers(serde_json::to_value(&model.sockets).unwrap_or_default());
+    }
+    Some(out)
 }
 
 /// A hang as the recipe says it: the design, and only the rules that
@@ -857,19 +1011,58 @@ pub fn search(entries: &[Entry], q: &BTreeMap<String, String>) -> Vec<serde_json
     let num = |k: &str| q.get(k).and_then(|v| v.parse::<f32>().ok());
     let (want_w, want_h, want_d) = (num("w"), num("h"), num("d"));
     let tol = num("tol").unwrap_or(0.25);
-    let kind = q.get("kind").map(|s| s.to_lowercase());
+    let kind = q.get("kind").map(|s| s.to_lowercase()).filter(|s| !s.is_empty());
     let style = q.get("style").map(|s| s.to_lowercase());
+    let supplier_filter = q.get("supplier").map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+    let socket_filter = q.get("socket").map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+    let max_tris = q.get("max_tris").and_then(|v| v.parse::<usize>().ok());
+    let variant_filter = q.get("variant_of").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let min_quality = q.get("min_quality").and_then(|v| v.parse::<u8>().ok());
     let tags: Vec<String> = q
         .get("tags")
-        .map(|t| t.split(',').map(|s| s.trim().to_lowercase()).collect())
+        .map(|t| t.split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect())
         .unwrap_or_default();
-    let text = q.get("q").map(|s| s.to_lowercase());
+    let text = q.get("q").map(|s| s.to_lowercase()).filter(|s| !s.is_empty());
     let limit = q.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(10).min(100);
 
     let mut scored: Vec<(f32, &Entry, String)> = Vec::new();
     for e in entries {
         let mut score = 0.0f32;
         let mut fit = "exact".to_string();
+
+        if let Some(sup) = &supplier_filter {
+            let e_sup = if e.supplier.is_empty() { supplier_of(&e.recipe.package) } else { e.supplier.as_str() };
+            if e_sup.to_lowercase() != *sup {
+                continue;
+            }
+        }
+        if let Some(mt) = max_tris {
+            if e.artifact.tris > mt {
+                continue;
+            }
+        }
+        if let Some(v) = &variant_filter {
+            if e.variant_of != *v && e.design != *v {
+                continue;
+            }
+        }
+        if let Some(min_q) = min_quality {
+            let q_score = e.facts.diagnostics.as_ref().map_or(100, |d| d.quality_score);
+            if q_score < min_q {
+                continue;
+            }
+        }
+        if let Some(sock) = &socket_filter {
+            let has_sock = e
+                .facts
+                .sockets
+                .iter()
+                .any(|s| s.kind.to_lowercase() == *sock || s.name.to_lowercase() == *sock);
+            if !has_sock {
+                continue;
+            }
+            score += 1.5;
+        }
 
         if let Some(k) = &kind {
             if e.kind.to_lowercase() == *k {
@@ -925,6 +1118,17 @@ pub fn search(entries: &[Entry], q: &BTreeMap<String, String>) -> Vec<serde_json
             score -= 2.0 * worst_ratio.min(4.0);
         }
 
+        if let Some(diag) = &e.facts.diagnostics {
+            score += 0.4 * (diag.quality_score as f32 / 100.0);
+        }
+        if let Some(last_v) = e.verdicts.last() {
+            match last_v.verdict.as_str() {
+                "yes" => score += 1.0,
+                "no" => score -= 2.0,
+                _ => {}
+            }
+        }
+
         scored.push((score, e, fit));
     }
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -973,6 +1177,8 @@ mod tests {
             source: String::new(),
             rest: false,
             hang: None,
+            param_values: BTreeMap::new(),
+            variant_of: String::new(),
         }
     }
 
@@ -1422,6 +1628,167 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         assert!(search(&all, &q).is_empty(), "a column is not an amphora");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn terra_derives_diorama_lods_summit_socket_and_diagnostics() {
+        let data = tmp("terra");
+        let mut sub = column("Nordic fjord diorama", 1.0);
+        sub.package = "terra".into();
+        sub.export = String::new();
+        sub.args = Vec::new();
+        sub.material = String::new();
+        sub.kind = String::new(); // defaults to "landscape"
+        sub.tags = vec!["fjord".into(), "alpine".into()];
+        sub.recipe = Some(serde_json::json!({
+            "name": "nordic_fjord",
+            "seed": 2026,
+            "span_m": 1200.0,
+            "resolution": 40,
+            "relief": 340.0,
+            "sea_level": 12.0,
+            "cliff_hardness": 0.72,
+            "river_incision": 0.65,
+            "strata": 0.42,
+            "humidity": 0.60,
+            "latitude": 61.0,
+            "plinth_scale": 2.4
+        }));
+
+        let e = derive(&sub, &data).expect("terra diorama derives");
+        assert_eq!(e.supplier, "terra");
+        assert_eq!(e.kind, "landscape");
+        assert_eq!(e.artifact.lods.len(), 2, "LOD1 + LOD2: {:?}", e.artifact.lods);
+        assert!(data.join(format!("{}.glb", e.design)).exists());
+        assert!(data.join(format!("{}.lod1.glb", e.design)).exists());
+        assert!(data.join(format!("{}.lod2.glb", e.design)).exists());
+        assert!(data.join(format!("{}.png", e.design)).exists());
+        assert!(data.join(format!("{}.diag.png", e.design)).exists());
+        assert_eq!(e.facts.diagnostic_sheet, format!("/models/{}.diag.png", e.design));
+
+        let summit = e
+            .facts
+            .sockets
+            .iter()
+            .find(|s| s.name == "summit")
+            .expect("summit socket measured");
+        assert_eq!(summit.kind, "surface");
+        assert!((summit.at[1] - e.facts.size[1]).abs() < 0.05, "summit sits at peak: {:?} vs {:?}", summit.at, e.facts.size);
+
+        let diag = e.facts.diagnostics.as_ref().expect("critic diagnostics recorded");
+        assert!(diag.quality_score > 0 && diag.grounded, "grounded diorama: {diag:?}");
+
+        // Canonicalization strips default fields and is a fixed point.
+        let mut full = sub.clone();
+        let mut full_val = serde_json::to_value(chisel::terrain::TerraDioramaRecipe::default()).unwrap();
+        for (k, v) in sub.recipe.as_ref().unwrap().as_object().unwrap() {
+            full_val[k] = v.clone();
+        }
+        full.recipe = Some(full_val);
+        assert_eq!(design_id(&sub), design_id(&full), "terra defaults stripped cleanly");
+
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn parametric_chisel_model_evaluates_params_raycasts_sockets_and_tracks_variant() {
+        let data = tmp("parametric");
+        let recipe = serde_json::json!({
+            "name": "pedestal",
+            "params": {
+                "height": { "default": 1.2, "min": 0.4, "max": 4.0, "step": 0.1, "unit": "m", "label": "Height" },
+                "width": { "default": 0.7, "min": 0.3, "max": 2.0, "step": 0.05, "unit": "m", "label": "Width" }
+            },
+            "nodes": [
+                { "prim": "box", "w": "$width", "h": "$height", "d": "$width", "y": "0.5 * $height", "bevel": 0.01 }
+            ],
+            "materials": [
+                { "name": "stone", "preset": "marble" }
+            ],
+            "sockets": [
+                { "name": "top", "ray": "top" }
+            ]
+        });
+
+        let base_sub = chair(recipe.clone());
+        let base_entry = derive(&base_sub, &data).expect("default parametric derives");
+        assert_eq!(base_entry.recipe.params.len(), 2);
+        assert!(base_entry.recipe.recipe.as_ref().unwrap().get("params").is_some(), "template keeps params for Fork & tweak");
+        let top0 = base_entry.facts.sockets.iter().find(|s| s.name == "top").expect("raycast top socket");
+        assert_eq!(top0.kind, "surface");
+        assert!((top0.at[1] - 1.2).abs() < 0.05, "default height 1.2 m: {:?}", top0.at);
+
+        // Fork & tweak with overridden height = 2.4 m and variant_of = base_entry.design.
+        let mut tweaked = chair(recipe);
+        tweaked.param_values.insert("height".into(), 2.4);
+        tweaked.variant_of = base_entry.design.clone();
+        let forked = derive(&tweaked, &data).expect("tweaked parametric derives");
+        assert_ne!(forked.design, base_entry.design);
+        assert_eq!(forked.variant_of, base_entry.design);
+        assert_eq!(forked.recipe.param_values.get("height"), Some(&2.4));
+        let top1 = forked.facts.sockets.iter().find(|s| s.name == "top").expect("raycast top socket");
+        assert!((top1.at[1] - 2.4).abs() < 0.06, "raycast top moved to 2.4 m: {:?}", top1.at);
+
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn critic_catches_floating_islands_and_search_filters_rich_attributes() {
+        let data = tmp("critic-search");
+        let floating_sub = chair(serde_json::json!({
+            "name": "floating_orb",
+            "nodes": [
+                { "prim": "box", "w": 0.8, "h": 0.3, "d": 0.8, "y": 0.15 },
+                { "prim": "sphere", "part": 1, "r": 0.18, "y": 1.4 }
+            ]
+        }));
+        let floating_entry = derive(&floating_sub, &data).expect("derives");
+        let diag = floating_entry.facts.diagnostics.as_ref().expect("diagnostics");
+        assert!(diag.floating_islands >= 1, "expected floating island: {diag:?}");
+        assert!(!diag.warnings.is_empty() && !diag.suggestions.is_empty());
+
+        let mut terra_sub = column("Alpine pass", 1.0);
+        terra_sub.package = "terra".into();
+        terra_sub.export = String::new();
+        terra_sub.args = Vec::new();
+        terra_sub.material = String::new();
+        terra_sub.kind = String::new();
+        terra_sub.recipe = Some(serde_json::json!({ "seed": 99, "resolution": 32 }));
+        let terra_entry = derive(&terra_sub, &data).expect("terra derives");
+
+        let col_entry = derive(&column("Small column", 2.5), &data).expect("col derives");
+        let all = vec![floating_entry.clone(), terra_entry.clone(), col_entry.clone()];
+
+        // Filter by supplier=terra
+        let q_terra: BTreeMap<String, String> = [("supplier", "terra")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let hits_terra = search(&all, &q_terra);
+        assert_eq!(hits_terra.len(), 1);
+        assert_eq!(hits_terra[0]["design"], serde_json::json!(terra_entry.design));
+
+        // Filter by socket=surface
+        let q_sock: BTreeMap<String, String> = [("socket", "surface")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let hits_sock = search(&all, &q_sock);
+        assert_eq!(hits_sock.len(), 1);
+        assert_eq!(hits_sock[0]["design"], serde_json::json!(terra_entry.design));
+
+        // Filter by max_tris
+        let min_tris = all.iter().map(|e| e.artifact.tris).min().unwrap();
+        let max_t = all.iter().map(|e| e.artifact.tris).max().unwrap();
+        assert!(min_tris < max_t);
+        let q_tris: BTreeMap<String, String> = [("max_tris", &min_tris.to_string() as &str)]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let hits_tris = search(&all, &q_tris);
+        assert!(!hits_tris.is_empty() && hits_tris.len() < all.len());
+
         let _ = std::fs::remove_dir_all(&data);
     }
 }

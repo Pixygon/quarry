@@ -36,7 +36,7 @@ pub fn render(entries: &[Entry], current: Option<&Entry>, locked: bool) -> Strin
     let cur = current.or_else(|| entries.first());
     let count = entries.len();
     let n = |s: &str| entries.iter().filter(|e| supplier(e) == s).count();
-    let (n_chisel, n_grove, n_avatar) = (n("chisel"), n("grove"), n("avatar"));
+    let (n_chisel, n_grove, n_terra, n_avatar) = (n("chisel"), n("grove"), n("terra"), n("avatar"));
 
     // The head describes the URL that was asked for, not whichever model the
     // table happens to open on: `/` is the store, `/m/<design>` is a model.
@@ -52,7 +52,7 @@ pub fn render(entries: &[Entry], current: Option<&Entry>, locked: bool) -> Strin
             e.title, e.kind, thousands(e.artifact.tris), dims(e.facts.size)
         ),
         None => format!(
-            "The Thread's model store: you publish a recipe, not a file, and the Quarry runs the recipe itself — so an entry cannot misrepresent its artifact. {count} models on the shelf, carved by Chisel and grown by Grove, each with measured facts: size, origin, collider, sockets."
+            "The Thread's model store: you publish a recipe, not a file, and the Quarry runs the recipe itself — so an entry cannot misrepresent its artifact. {count} models on the shelf, carved by Chisel, grown by Grove, and eroded by Terra, each with measured facts: size, origin, collider, sockets, diagnostics."
         ),
     };
     let canonical = match current {
@@ -87,7 +87,7 @@ pub fn render(entries: &[Entry], current: Option<&Entry>, locked: bool) -> Strin
     h.push_str("<p class=\"lede\">The Thread's model store. You publish a recipe, not a file: the Quarry runs the recipe itself, so an entry cannot misrepresent its artifact.</p>\n");
     h.push_str("<div class=\"right\">");
     h.push_str(&format!(
-        "<div class=\"counts\"><span><b id=\"c-all\">{count}</b> models</span><span><b id=\"c-chisel\">{n_chisel}</b> chisel</span><span><b id=\"c-grove\">{n_grove}</b> grove</span><span><b id=\"c-avatar\">{n_avatar}</b> avatar</span></div>"
+        "<div class=\"counts\"><span><b id=\"c-all\">{count}</b> models</span><span><b id=\"c-chisel\">{n_chisel}</b> chisel</span><span><b id=\"c-grove\">{n_grove}</b> grove</span><span><b id=\"c-terra\">{n_terra}</b> terra</span><span><b id=\"c-avatar\">{n_avatar}</b> avatar</span></div>"
     ));
     if locked {
         h.push_str("<span class=\"key locked\" id=\"key\" hidden>key <b>—</b></span>");
@@ -104,6 +104,7 @@ pub fn render(entries: &[Entry], current: Option<&Entry>, locked: bool) -> Strin
     h.push_str(&format!("   <button class=\"chip\" data-sup=\"all\" aria-pressed=\"true\">All <span class=\"n\" id=\"n-all\">{count}</span></button>\n"));
     h.push_str(&format!("   <button class=\"chip\" data-sup=\"chisel\"><i style=\"background:var(--chisel)\"></i>Chisel <span class=\"n\" id=\"n-chisel\">{n_chisel}</span></button>\n"));
     h.push_str(&format!("   <button class=\"chip\" data-sup=\"grove\"><i style=\"background:var(--grove)\"></i>Grove <span class=\"n\" id=\"n-grove\">{n_grove}</span></button>\n"));
+    h.push_str(&format!("   <button class=\"chip\" data-sup=\"terra\"><i style=\"background:var(--terra)\"></i>Terra <span class=\"n\" id=\"n-terra\">{n_terra}</span></button>\n"));
     let avatar_attr = if n_avatar == 0 { " disabled title=\"Avatar publishes here next\"" } else { "" };
     h.push_str(&format!("   <button class=\"chip\" data-sup=\"avatar\"{avatar_attr}><i style=\"background:var(--avatar)\"></i>Avatar <span class=\"n\" id=\"n-avatar\">{n_avatar}</span></button>\n"));
     h.push_str("  </div>\n </div>\n <div class=\"cards\" id=\"cards\" role=\"list\">\n");
@@ -130,7 +131,7 @@ pub fn render(entries: &[Entry], current: Option<&Entry>, locked: bool) -> Strin
         h.push_str(&format!("<button data-lod=\"{i}\" aria-pressed=\"{pressed}\"{dis}>LOD{i}</button>"));
     }
     h.push_str("</div>\n");
-    h.push_str("  <div class=\"right\"><button id=\"judge\" aria-pressed=\"false\">Concept beside</button><button id=\"bones\" aria-pressed=\"false\" hidden>Bones</button><button id=\"wind\" aria-pressed=\"false\">Wind</button></div>\n </div>\n");
+    h.push_str("  <div class=\"right\"><button id=\"inspect\" aria-pressed=\"false\">Inspect</button><button id=\"judge\" aria-pressed=\"false\">Concept beside</button><button id=\"show-sockets\" aria-pressed=\"false\">Sockets</button><button id=\"bones\" aria-pressed=\"false\" hidden>Bones</button><button id=\"wind\" aria-pressed=\"false\">Wind</button></div>\n </div>\n");
 
     h.push_str(" <div class=\"stage\" id=\"stage\"><div class=\"pane\" id=\"vpane\">");
     if let Some(e) = cur {
@@ -146,6 +147,13 @@ pub fn render(entries: &[Entry], current: Option<&Entry>, locked: bool) -> Strin
     // ── ledger ──────────────────────────────────────────────────────────
     h.push_str("<aside class=\"ledger\" aria-label=\"Ledger\">\n");
     h.push_str(&format!(" <section><h3>Measured, never claimed</h3><dl id=\"facts\">{}</dl></section>\n", cur.map(facts_dl).unwrap_or_default()));
+    let (diag_hidden, diag_dl_str, diag_notes_str) = match cur.and_then(|e| e.facts.diagnostics.as_ref()) {
+        Some(d) => ("", diag_dl(d), diag_notes(d)),
+        None => (" hidden", String::new(), String::new()),
+    };
+    h.push_str(&format!(
+        " <section id=\"diag\"{diag_hidden}><h3>Diagnostics</h3><dl id=\"diag-dl\">{diag_dl_str}</dl><ul class=\"diag-notes\" id=\"diag-notes\">{diag_notes_str}</ul></section>\n"
+    ));
     h.push_str(&format!(
         " <section><h3>Recipe</h3><dl id=\"recipe\">{}</dl><details><summary>Show the recipe</summary><pre id=\"recipe-json\">{}</pre></details></section>\n",
         cur.map(recipe_dl).unwrap_or_default(),
@@ -174,7 +182,7 @@ pub fn render(entries: &[Entry], current: Option<&Entry>, locked: bool) -> Strin
     h.push_str(" <section><h3>Actions</h3><div class=\"actions\"><a class=\"primary\" id=\"a-glb\" download href=\"");
     h.push_str(&esc(cur.map(|e| e.artifact.url.as_str()).unwrap_or("#")));
     h.push_str("\">Download .glb</a>");
-    h.push_str("<button id=\"a-id\">Copy design id</button><button id=\"a-again\">Republish</button><button id=\"a-unity\">Open in Unity</button></div></section>\n");
+    h.push_str("<button id=\"a-fork\">Fork &amp; tweak</button><button id=\"a-id\">Copy design id</button><button id=\"a-again\">Republish</button><button id=\"a-unity\">Open in Unity</button></div></section>\n");
     h.push_str("</aside>\n</main>\n");
 
     h.push_str(&maker());
@@ -260,6 +268,38 @@ fn facts_dl(e: &Entry) -> String {
     )
 }
 
+fn diag_dl(d: &chisel::critic::CritiqueReport) -> String {
+    let cls = if d.quality_score >= 80 { "ok" } else { "warn" };
+    let grounded = if d.grounded { "yes (y ≈ 0)" } else { "offset from y = 0" };
+    let stability = if d.stable {
+        format!("stable (+{:.2} m)", d.stability_margin)
+    } else {
+        format!("overhang ({:.2} m)", d.stability_margin)
+    };
+    let islands = if d.floating_islands == 0 {
+        "0 floating".to_string()
+    } else {
+        format!("{} floating", d.floating_islands)
+    };
+    format!(
+        "<dt>Quality</dt><dd><span class=\"diag-badge {cls}\">{} / 100</span></dd><dt>Grounded</dt><dd>{grounded}</dd><dt>Stability</dt><dd>{}</dd><dt>Islands</dt><dd>{}</dd>",
+        d.quality_score,
+        esc(&stability),
+        esc(&islands)
+    )
+}
+
+fn diag_notes(d: &chisel::critic::CritiqueReport) -> String {
+    let mut out = String::new();
+    for w in &d.warnings {
+        out.push_str(&format!("<li class=\"warn\">{}</li>", esc(w)));
+    }
+    for s in &d.suggestions {
+        out.push_str(&format!("<li class=\"tip\">{}</li>", esc(s)));
+    }
+    out
+}
+
 fn recipe_dl(e: &Entry) -> String {
     let r = &e.recipe;
     if r.package == "grove" {
@@ -271,13 +311,32 @@ fn recipe_dl(e: &Entry) -> String {
             .map(|s| s.to_string())
             .unwrap_or_else(|| "default".into());
         format!("<dt>Package</dt><dd>grove</dd><dt>Grown from</dt><dd>{rules} rules · seed {}</dd>", esc(&seed))
+    } else if r.package == "terra" {
+        let span = r
+            .recipe
+            .as_ref()
+            .and_then(|v| v.get("span_m"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1200.0);
+        let seed = r
+            .recipe
+            .as_ref()
+            .and_then(|v| v.get("seed"))
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "1337".into());
+        format!("<dt>Package</dt><dd>terra</dd><dt>Diorama</dt><dd>{span:.0} m span · seed {}</dd>", esc(&seed))
     } else if r.package == "chisel" {
         let (steps, mats) = r
             .recipe
             .as_ref()
             .map(|m| (m["nodes"].as_array().map_or(0, Vec::len), m["materials"].as_array().map_or(0, Vec::len)))
             .unwrap_or((0, 0));
-        format!("<dt>Package</dt><dd>chisel</dd><dt>Model</dt><dd>{steps} carving steps · {mats} materials</dd>")
+        let p_note = if r.params.is_empty() {
+            String::new()
+        } else {
+            format!(" · {} params", r.params.len())
+        };
+        format!("<dt>Package</dt><dd>chisel</dd><dt>Model</dt><dd>{steps} carving steps · {mats} materials{p_note}</dd>")
     } else {
         let args = r.args.iter().map(num).collect::<Vec<_>>().join(", ");
         format!(
@@ -390,8 +449,14 @@ fn word(v: &str) -> &str {
 
 fn prov_dl(e: &Entry) -> String {
     let codex = if e.codex.is_empty() { "—".to_string() } else { esc(&e.codex) };
+    let variant = if e.variant_of.is_empty() {
+        String::new()
+    } else {
+        let v = esc(&e.variant_of);
+        format!("<dt>Variant of</dt><dd class=\"id\"><a href=\"/m/{v}\">{v}</a></dd>")
+    };
     format!(
-        "<dt>Design</dt><dd class=\"id\">{}</dd><dt>Origin</dt><dd>{}</dd><dt>Codex</dt><dd>{codex}</dd><dt>License</dt><dd>{}</dd><dt>Author</dt><dd>{}</dd><dt>sha256</dt><dd class=\"id\">{}…</dd>",
+        "<dt>Design</dt><dd class=\"id\">{}</dd>{variant}<dt>Origin</dt><dd>{}</dd><dt>Codex</dt><dd>{codex}</dd><dt>License</dt><dd>{}</dd><dt>Author</dt><dd>{}</dd><dt>sha256</dt><dd class=\"id\">{}…</dd>",
         esc(&e.design),
         esc(&e.origin),
         esc(&e.license),
@@ -400,13 +465,15 @@ fn prov_dl(e: &Entry) -> String {
     )
 }
 
-/// The Make door: three doors, one of which is honest about not being open.
+/// The Make door: four doors — Chisel, Grove, Terra, and Avatar.
 fn maker() -> String {
     r##"<dialog class="maker" id="maker" aria-label="Make a model">
  <div class="head"><h2>Make</h2><span class="kind">the recipe is the thing — derive it, look at it, then publish</span><button class="x" id="make-close">Close</button></div>
+ <div class="fork-bar" id="fork-bar" hidden>Forking variant of <b id="fork-id"></b> <button type="button" id="fork-clear">Clear</button></div>
  <div class="doors" id="doors">
   <button data-door="chisel" aria-pressed="true"><i style="background:var(--chisel)"></i>Chisel</button>
   <button data-door="grove"><i style="background:var(--grove)"></i>Grove</button>
+  <button data-door="terra"><i style="background:var(--terra)"></i>Terra</button>
   <button data-door="avatar"><i style="background:var(--avatar)"></i>Avatar</button>
  </div>
  <div class="door" id="door-chisel">
@@ -416,7 +483,15 @@ fn maker() -> String {
    <div class="grid" id="chisel-args"></div>
   </div>
   <div id="chisel-model" hidden>
-   <div class="grid" style="margin-bottom:10px"><div class="field"><label for="c-from">Start from</label><select id="c-from"></select></div></div>
+   <div class="grid" style="margin-bottom:10px">
+    <div class="field"><label for="c-from">Start from</label><select id="c-from"></select></div>
+    <div class="field"><label for="c-preset">Part 0 preset</label><select id="c-preset"></select></div>
+    <div class="field"><label for="c-surface">Finish</label><select id="c-surface"></select></div>
+    <div class="field"><label for="c-weathering">Weathering</label><input id="c-weathering" type="number" min="0" max="1" step="0.05" placeholder="auto"></div>
+    <div class="field"><label for="c-moss">Moss</label><input id="c-moss" type="number" min="0" max="1" step="0.05" placeholder="0"></div>
+    <div class="field"><label for="c-grime">Grime</label><input id="c-grime" type="number" min="0" max="1" step="0.05" placeholder="0"></div>
+   </div>
+   <div class="param-sliders" id="c-params" hidden></div>
    <textarea class="json" id="c-json" spellcheck="false"></textarea>
    <p class="note" id="c-hint">Chisel's own format: carving steps in order, each a prim in a mode, and the materials the parts wear. The store carves it, bakes it, measures it.</p>
   </div>
@@ -437,6 +512,8 @@ fn maker() -> String {
    <div class="field"><label for="g-seed">Seed</label><input id="g-seed" type="number" step="1" min="0"></div>
    <div class="field"><label for="g-age">Age, seasons</label><input id="g-age" type="number" step="1" min="0" placeholder="blank = grown"></div>
    <div class="field"><label for="g-season">Season</label><select id="g-season"></select></div>
+   <div class="field"><label for="g-leaf-shape">Leaf shape</label><select id="g-leaf-shape"><option value="">auto</option><option value="ovate">ovate</option><option value="lanceolate">lanceolate</option><option value="serrated">serrated</option><option value="lobed">lobed</option><option value="compound">compound</option><option value="needle">needle</option><option value="frond">frond</option><option value="scale">scale</option></select></div>
+   <div class="field"><label for="g-roots">Root lobes</label><input id="g-roots" type="number" step="1" min="0" max="12" placeholder="0 = auto"></div>
    <div class="field"><label for="g-withered">Withered</label><input id="g-withered" type="checkbox"></div>
   </div>
   <div class="two">
@@ -458,6 +535,24 @@ fn maker() -> String {
    <div class="field"><label for="g-style">Style</label><input id="g-style" placeholder="temperate"></div>
    <div class="field"><label for="g-tags">Tags</label><input id="g-tags" placeholder="tree, oak, broadleaf"></div>
    <div class="field"><label for="g-codex">Codex slug</label><input id="g-codex" placeholder="lantern-desert"></div>
+  </div>
+ </div>
+ <div class="door" id="door-terra" hidden>
+  <div class="grid" style="margin-bottom:10px">
+   <div class="field"><label for="t-from">Start from</label><select id="t-from"></select></div>
+   <div class="field"><label for="tr-seed">Seed</label><input id="tr-seed" type="number" step="1" min="0" value="1337"></div>
+   <div class="field"><label for="tr-res">Resolution</label><select id="tr-res"><option value="48">48 (fast)</option><option value="64">64 (balanced)</option><option value="96" selected>96 (crisp)</option><option value="128">128 (hero)</option></select></div>
+  </div>
+  <div class="two">
+   <div><h4>Geology &amp; climate</h4><div class="param-sliders" id="terra-sliders"></div></div>
+   <div><h4>The recipe itself</h4><textarea class="json" id="t-json" spellcheck="false"></textarea><p class="note">Uplift, stream-power river incision, competent rock cliffs, sedimentary skirt walls, and glass water — simulated as one coupled field.</p></div>
+  </div>
+  <h4>Words</h4>
+  <div class="grid">
+   <div class="field"><label for="tr-title">Title</label><input id="tr-title" placeholder="Nordic fjord diorama"></div>
+   <div class="field"><label for="tr-style">Style</label><input id="tr-style" placeholder="nordic"></div>
+   <div class="field"><label for="tr-tags">Tags</label><input id="tr-tags" placeholder="landscape, fjord, alpine"></div>
+   <div class="field"><label for="tr-codex">Codex slug</label><input id="tr-codex" placeholder="lantern-desert"></div>
   </div>
  </div>
  <div class="door" id="door-avatar" hidden>
@@ -588,6 +683,8 @@ mod tests {
                 recipe: None,
                 rest: false,
                 hang: None,
+                params: std::collections::BTreeMap::new(),
+                param_values: std::collections::BTreeMap::new(),
             },
             artifact: Artifact {
                 url: format!("/models/{design}.glb"),
@@ -607,12 +704,15 @@ mod tests {
                 life: None,
                 item: None,
                 hung: None,
+                diagnostics: None,
+                diagnostic_sheet: String::new(),
             },
             preview: format!("/models/{design}.png"),
             license: "CC0-1.0".into(),
             author: "did:pixygon:quarry".into(),
             origin: "seed".into(),
             supplier: "chisel".into(),
+            variant_of: String::new(),
             codex: String::new(),
             concept: String::new(),
             verdicts: Vec::new(),
@@ -703,5 +803,37 @@ mod tests {
         let html = render(&[], None, false);
         assert!(html.contains("The shelf is empty"));
         assert!(html.contains("<title>The Quarry"));
+    }
+
+    #[test]
+    fn ssr_renders_terra_diagnostics_inspect_and_fork_tweak() {
+        let mut e = entry("7777aaaa8888bbbb", "Nordic fjord diorama");
+        e.supplier = "terra".into();
+        e.kind = "landscape".into();
+        e.recipe.package = "terra".into();
+        e.recipe.recipe = Some(serde_json::json!({ "seed": 2026, "span_m": 1200.0 }));
+        e.variant_of = "5e41fec7b0ce3898".into();
+        e.facts.diagnostic_sheet = "/models/7777aaaa8888bbbb.diag.png".into();
+        e.facts.diagnostics = Some(chisel::critic::CritiqueReport {
+            floating_islands: 0,
+            grounded: true,
+            stable: true,
+            stability_margin: 0.95,
+            degenerate_ratio: 0.0,
+            uv_stretch_p95: 1.2,
+            tri_count: 4200,
+            quality_score: 96,
+            warnings: Vec::new(),
+            suggestions: Vec::new(),
+            center_of_mass: [0.0, 0.35, 0.0],
+            support_polygon: vec![[-1.2, -1.2], [1.2, -1.2], [1.2, 1.2], [-1.2, 1.2]],
+        });
+        let html = render(&[e.clone()], Some(&e), false);
+        let markup = html.split("<script type=\"application/json\"").next().unwrap();
+        assert!(markup.contains("Terra"), "Terra supplier chip and door rendered");
+        assert!(markup.contains("Inspect"), "Inspect button rendered");
+        assert!(markup.contains("Fork &amp; tweak"), "Fork & tweak action rendered");
+        assert!(markup.contains("Diagnostics") && markup.contains("96 / 100"), "Diagnostics rendered");
+        assert!(markup.contains("Variant of") && markup.contains("5e41fec7b0ce3898"), "Variant provenance rendered");
     }
 }

@@ -1147,3 +1147,578 @@ fn fix_to_text(raw: i64) -> String {
 // ---------------------------------------------------------------------------
 // Tests — the calculus proves itself headlessly
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bounded iteration: map doubles, fold sums, the cap truncates, and the
+    /// static fuel bound covers the worst case — loops that cannot run away.
+    #[test]
+    fn bounded_map_and_fold_stay_total() {
+        let body = Term::Rec(
+            [
+                (
+                    "doubled".to_string(),
+                    Term::Map {
+                        cap: 8,
+                        list: Box::new(Term::ListNew(vec![
+                            Term::Int(1),
+                            Term::Int(2),
+                            Term::Int(3),
+                        ])),
+                        body: Box::new(Term::Prim(PrimOp::Mul, vec![Term::Var(0), Term::Int(2)])),
+                    },
+                ),
+                (
+                    "sum".to_string(),
+                    Term::Fold {
+                        cap: 8,
+                        list: Box::new(Term::ListNew(vec![
+                            Term::Int(10),
+                            Term::Int(20),
+                            Term::Int(30),
+                        ])),
+                        init: Box::new(Term::Int(0)),
+                        body: Box::new(Term::Prim(PrimOp::Add, vec![Term::Var(1), Term::Var(0)])),
+                    },
+                ),
+                (
+                    "capped".to_string(),
+                    Term::Fold {
+                        cap: 2, // only the first two elements count
+                        list: Box::new(Term::ListNew(vec![
+                            Term::Int(1),
+                            Term::Int(1),
+                            Term::Int(1),
+                        ])),
+                        init: Box::new(Term::Int(0)),
+                        body: Box::new(Term::Prim(PrimOp::Add, vec![Term::Var(1), Term::Var(0)])),
+                    },
+                ),
+                (
+                    "count".to_string(),
+                    Term::Prim(
+                        PrimOp::Len,
+                        vec![Term::ListNew(vec![Term::Int(7), Term::Int(7)])],
+                    ),
+                ),
+            ]
+            .into(),
+        );
+        let ret = Ty::Record(
+            [
+                ("doubled".to_string(), Ty::List(Box::new(Ty::Int))),
+                ("sum".to_string(), Ty::Int),
+                ("capped".to_string(), Ty::Int),
+                ("count".to_string(), Ty::Int),
+            ]
+            .into(),
+        );
+        let def = Def {
+            params: vec![],
+            ret,
+            effects: BTreeSet::new(),
+            body,
+            pre: None,
+            post: None,
+        };
+        let m = Module::build(vec![def], 0).unwrap();
+        let certs = verify_module(&m).expect("bounded iteration verifies");
+        let bound = certs[&m.entry].fuel_bound;
+        let out = eval_call(&m, m.entry, vec![], bound + 8).unwrap();
+        assert!(
+            out.fuel_spent <= bound,
+            "static bound covers the run ({} <= {bound})",
+            out.fuel_spent
+        );
+        let Value::Rec(r) = out.value else { panic!() };
+        assert_eq!(
+            r["doubled"],
+            Value::List(vec![Value::Int(2), Value::Int(4), Value::Int(6)])
+        );
+        assert_eq!(r["sum"], Value::Int(60));
+        assert_eq!(r["capped"], Value::Int(2), "cap truncates");
+        assert_eq!(r["count"], Value::Int(2));
+    }
+
+    /// Fixed-point is exact and total: 0.1 +. 0.2 is EXACTLY 0.3 (no float
+    /// drift), ÷0 is 0, and the decimal rendering is canonical.
+    #[test]
+    fn fix_arithmetic_is_exact_total_and_typed() {
+        let fx = |m: i64| Term::Fix(m);
+        let body = Term::Rec(
+            [
+                (
+                    "sum".to_string(),
+                    Term::Prim(PrimOp::FAdd, vec![fx(100_000), fx(200_000)]),
+                ),
+                (
+                    "prod".to_string(),
+                    Term::Prim(PrimOp::FMul, vec![fx(1_500_000), fx(2_000_000)]),
+                ),
+                (
+                    "quot".to_string(),
+                    Term::Prim(PrimOp::FDiv, vec![fx(1_000_000), fx(0)]),
+                ),
+                (
+                    "text".to_string(),
+                    Term::Prim(
+                        PrimOp::FixToText,
+                        vec![Term::Prim(PrimOp::FSub, vec![fx(0), fx(250_000)])],
+                    ),
+                ),
+                (
+                    "trunc".to_string(),
+                    Term::Prim(PrimOp::IntOfFix, vec![fx(2_900_000)]),
+                ),
+            ]
+            .into(),
+        );
+        let ret = Ty::Record(
+            [
+                ("sum".to_string(), Ty::Fix),
+                ("prod".to_string(), Ty::Fix),
+                ("quot".to_string(), Ty::Fix),
+                ("text".to_string(), Ty::Text),
+                ("trunc".to_string(), Ty::Int),
+            ]
+            .into(),
+        );
+        let def = Def {
+            params: vec![],
+            ret,
+            effects: BTreeSet::new(),
+            body,
+            pre: None,
+            post: None,
+        };
+        let m = Module::build(vec![def], 0).unwrap();
+        verify_module(&m).expect("fix ops verify");
+        let out = eval_call(&m, m.entry, vec![], 10_000).unwrap();
+        let Value::Rec(r) = out.value else { panic!() };
+        assert_eq!(r["sum"], Value::Fix(300_000)); // 0.1 + 0.2 == 0.3, exactly
+        assert_eq!(r["prod"], Value::Fix(3_000_000)); // 1.5 × 2 == 3
+        assert_eq!(r["quot"], Value::Fix(0)); // total ÷0
+        assert_eq!(r["text"], Value::Text("-0.25".into()));
+        assert_eq!(r["trunc"], Value::Int(2));
+    }
+
+    /// Mixing Fix and Int without a conversion is a TYPE ERROR — the two
+    /// numeric worlds only meet through fix/trunc.
+    #[test]
+    fn fix_and_int_do_not_mix_silently() {
+        let body = Term::Prim(PrimOp::FAdd, vec![Term::Fix(1), Term::Int(1)]);
+        let def = Def {
+            params: vec![],
+            ret: Ty::Fix,
+            effects: BTreeSet::new(),
+            body,
+            pre: None,
+            post: None,
+        };
+        let m = Module::build(vec![def], 0).unwrap();
+        assert!(matches!(verify_module(&m), Err(WeftError::Type(_))));
+    }
+
+    fn rec(fields: Vec<(&str, Term)>) -> Term {
+        Term::Rec(
+            fields
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        )
+    }
+    fn rec_ty(fields: Vec<(&str, Ty)>) -> Ty {
+        Ty::Record(
+            fields
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        )
+    }
+
+    /// The Meadow's chop-a-tree interaction, as a Weft behavior:
+    /// `(state {hits: Int}, event {}) → {state, actions}` — three chops fell
+    /// the tree, granting wood, a message, and a despawn.
+    fn chop_module() -> Module {
+        let state_ty = rec_ty(vec![("hits", Ty::Int)]);
+        let out_ty = rec_ty(vec![
+            ("actions", Ty::List(Box::new(Ty::Action))),
+            ("state", state_ty.clone()),
+        ]);
+        // params: [state (Var 1), event (Var 0)]
+        let hits_plus_one = Term::Prim(
+            PrimOp::Add,
+            vec![
+                Term::Get(Box::new(Term::Var(1)), "hits".into()),
+                Term::Int(1),
+            ],
+        );
+        let body = Term::Let(
+            Box::new(hits_plus_one), // Var 0 = new hit count (state→2, event→1)
+            Box::new(Term::If(
+                Box::new(Term::Prim(PrimOp::Le, vec![Term::Int(3), Term::Var(0)])),
+                // Felled: give wood ×3, message, despawn; reset hits.
+                Box::new(rec(vec![
+                    (
+                        "actions",
+                        Term::ListNew(vec![
+                            Term::Effect(
+                                EffectKind::GiveItem,
+                                [
+                                    ("item".to_string(), Term::Int(20100001)),
+                                    ("count".to_string(), Term::Int(3)),
+                                ]
+                                .into(),
+                            ),
+                            Term::Effect(
+                                EffectKind::Notify,
+                                [("text".to_string(), Term::Text("The tree falls.".into()))].into(),
+                            ),
+                            Term::Effect(EffectKind::Despawn, BTreeMap::new()),
+                        ]),
+                    ),
+                    ("state", rec(vec![("hits", Term::Int(0))])),
+                ])),
+                // Not yet: keep counting.
+                Box::new(rec(vec![
+                    ("actions", Term::ListNew(vec![])),
+                    ("state", rec(vec![("hits", Term::Var(0))])),
+                ])),
+            )),
+        );
+        let def = Def {
+            params: vec![state_ty, rec_ty(vec![])],
+            ret: out_ty,
+            effects: [
+                EffectKind::GiveItem,
+                EffectKind::Notify,
+                EffectKind::Despawn,
+            ]
+            .into(),
+            body,
+            pre: None,
+            post: None,
+        };
+        Module::build(vec![def], 0).unwrap()
+    }
+
+    fn state(hits: i64) -> Value {
+        Value::Rec([("hits".to_string(), Value::Int(hits))].into())
+    }
+    fn event() -> Value {
+        Value::Rec(BTreeMap::new())
+    }
+
+    #[test]
+    fn identity_is_content_and_only_content() {
+        let a = chop_module();
+        let b = chop_module();
+        assert_eq!(a.entry, b.entry, "same structure, same hash — always");
+        // One constant changed → a different program, a different identity.
+        let mut defs: Vec<Def> = a.defs.values().cloned().collect();
+        if let Term::Let(_, body) = &mut defs[0].body {
+            if let Term::If(cond, _, _) = body.as_mut() {
+                **cond = Term::Prim(PrimOp::Le, vec![Term::Int(4), Term::Var(0)]);
+            }
+        }
+        let c = Module::build(defs, 0).unwrap();
+        assert_ne!(a.entry, c.entry);
+        // And the rendering is stable + prefixed.
+        assert!(a.entry.to_string().starts_with("weft:"));
+    }
+
+    #[test]
+    fn the_chop_behavior_verifies_and_runs() {
+        let m = chop_module();
+        let certs = verify_module(&m).expect("verifies");
+        let cert = &certs[&m.entry];
+        assert_eq!(
+            cert.effects,
+            [
+                EffectKind::GiveItem,
+                EffectKind::Notify,
+                EffectKind::Despawn
+            ]
+            .into()
+        );
+        // Two chops: nothing yet, hits accumulate.
+        let r = eval_call(&m, m.entry, vec![state(1), event()], cert.fuel_bound).unwrap();
+        let Value::Rec(out) = &r.value else { panic!() };
+        assert_eq!(out["actions"], Value::List(vec![]));
+        assert_eq!(out["state"], state(2));
+        // Third chop: the tree falls.
+        let r = eval_call(&m, m.entry, vec![state(2), event()], cert.fuel_bound).unwrap();
+        let Value::Rec(out) = &r.value else { panic!() };
+        let Value::List(actions) = &out["actions"] else {
+            panic!()
+        };
+        assert_eq!(actions.len(), 3);
+        assert!(matches!(
+            &actions[0],
+            Value::Action {
+                kind: EffectKind::GiveItem,
+                ..
+            }
+        ));
+        assert_eq!(out["state"], state(0));
+    }
+
+    #[test]
+    fn the_effect_row_is_the_permission() {
+        let m = chop_module();
+        let mut defs: Vec<Def> = m.defs.values().cloned().collect();
+        // Strip Despawn from the declared row; the body still constructs it.
+        defs[0].effects.remove(&EffectKind::Despawn);
+        let m2 = Module::build(defs, 0).unwrap();
+        assert_eq!(
+            verify_module(&m2).unwrap_err(),
+            WeftError::EffectNotDeclared(EffectKind::Despawn),
+        );
+        // And a behavior CANNOT quietly gain commerce: constructing a buy
+        // without declaring it is rejected the same way.
+        let sneaky = Def {
+            params: vec![],
+            ret: Ty::Action,
+            effects: BTreeSet::new(),
+            body: Term::Effect(EffectKind::CommerceBuy, BTreeMap::new()),
+            pre: None,
+            post: None,
+        };
+        let m3 = Module::build(vec![sneaky], 0).unwrap();
+        assert_eq!(
+            verify_module(&m3).unwrap_err(),
+            WeftError::EffectNotDeclared(EffectKind::CommerceBuy),
+        );
+    }
+
+    #[test]
+    fn type_errors_are_rejected() {
+        // if on an Int condition
+        let bad = Def {
+            params: vec![],
+            ret: Ty::Int,
+            effects: BTreeSet::new(),
+            body: Term::If(
+                Box::new(Term::Int(1)),
+                Box::new(Term::Int(2)),
+                Box::new(Term::Int(3)),
+            ),
+            pre: None,
+            post: None,
+        };
+        let m = Module::build(vec![bad], 0).unwrap();
+        assert!(matches!(verify_module(&m), Err(WeftError::Type(_))));
+    }
+
+    #[test]
+    fn static_fuel_bound_dominates_actual_cost() {
+        let m = chop_module();
+        let cert = &verify_module(&m).unwrap()[&m.entry];
+        for hits in 0..5 {
+            let r = eval_call(&m, m.entry, vec![state(hits), event()], cert.fuel_bound).unwrap();
+            assert!(
+                r.fuel_spent <= cert.fuel_bound,
+                "spent {} > bound {}",
+                r.fuel_spent,
+                cert.fuel_bound
+            );
+        }
+        // Determinism: same inputs, same fuel, same value — every time.
+        let a = eval_call(&m, m.entry, vec![state(2), event()], cert.fuel_bound).unwrap();
+        let b = eval_call(&m, m.entry, vec![state(2), event()], cert.fuel_bound).unwrap();
+        assert_eq!(a.value, b.value);
+        assert_eq!(a.fuel_spent, b.fuel_spent);
+    }
+
+    #[test]
+    fn calls_compose_by_hash_and_effects_flow_transitively() {
+        // helper: double(x) = x + x  (pure)
+        let double = Def {
+            params: vec![Ty::Int],
+            ret: Ty::Int,
+            effects: BTreeSet::new(),
+            body: Term::Prim(PrimOp::Add, vec![Term::Var(0), Term::Var(0)]),
+            pre: None,
+            post: None,
+        };
+        let dh = hash_def(&double);
+        // shout(x): notify with double(x); declares Notify.
+        let shout = Def {
+            params: vec![Ty::Int],
+            ret: Ty::Action,
+            effects: [EffectKind::Notify].into(),
+            body: Term::Effect(
+                EffectKind::Notify,
+                [("n".to_string(), Term::Call(dh, vec![Term::Var(0)]))].into(),
+            ),
+            pre: None,
+            post: None,
+        };
+        let m = Module::build(vec![double, shout], 1).unwrap();
+        let certs = verify_module(&m).unwrap();
+        assert!(certs[&m.entry].effects.contains(&EffectKind::Notify));
+        let r = eval_call(
+            &m,
+            m.entry,
+            vec![Value::Int(21)],
+            certs[&m.entry].fuel_bound,
+        )
+        .unwrap();
+        assert_eq!(
+            r.value,
+            Value::Action {
+                kind: EffectKind::Notify,
+                fields: [("n".to_string(), Value::Int(42))].into()
+            }
+        );
+        // A caller that FORGETS the callee's effect is rejected: rows are
+        // transitive, not copy-paste.
+        let sneaky = Def {
+            params: vec![Ty::Int],
+            ret: Ty::Action,
+            effects: BTreeSet::new(), // declares nothing
+            body: Term::Call(m.entry, vec![Term::Var(0)]),
+            pre: None,
+            post: None,
+        };
+        let mut defs: Vec<Def> = m.defs.values().cloned().collect();
+        defs.push(sneaky);
+        let m2 = Module::build(defs, 2).unwrap();
+        assert_eq!(
+            verify_module(&m2).unwrap_err(),
+            WeftError::EffectNotDeclared(EffectKind::Notify)
+        );
+    }
+
+    #[test]
+    fn contracts_gate_execution() {
+        // inc(x) with pre: 0 <= x, post: x < result
+        let inc = Def {
+            params: vec![Ty::Int],
+            ret: Ty::Int,
+            effects: BTreeSet::new(),
+            body: Term::Prim(PrimOp::Add, vec![Term::Var(0), Term::Int(1)]),
+            pre: Some(Term::Prim(PrimOp::Le, vec![Term::Int(0), Term::Var(0)])),
+            // post ctx: [x, result] — result is innermost (Var 0), x is Var 1.
+            post: Some(Term::Prim(PrimOp::Lt, vec![Term::Var(1), Term::Var(0)])),
+        };
+        let m = Module::build(vec![inc], 0).unwrap();
+        let cert = &verify_module(&m).unwrap()[&m.entry];
+        let ok = eval_call(&m, m.entry, vec![Value::Int(5)], cert.fuel_bound + 16).unwrap();
+        assert_eq!(ok.value, Value::Int(6));
+        let bad = eval_call(&m, m.entry, vec![Value::Int(-1)], cert.fuel_bound + 16);
+        assert_eq!(bad.unwrap_err(), WeftError::ContractViolated("pre"));
+    }
+
+    #[test]
+    fn list_cat_composes_and_stays_bounded() {
+        // Composition: two lists of the same element type join.
+        let cat = Def {
+            params: vec![Ty::List(Box::new(Ty::Int)), Ty::List(Box::new(Ty::Int))],
+            ret: Ty::List(Box::new(Ty::Int)),
+            effects: BTreeSet::new(),
+            body: Term::Prim(PrimOp::ListCat, vec![Term::Var(1), Term::Var(0)]),
+            pre: None,
+            post: None,
+        };
+        let m = Module::build(vec![cat], 0).unwrap();
+        let out = eval_call(
+            &m,
+            m.entry,
+            vec![
+                Value::List(vec![Value::Int(1), Value::Int(2)]),
+                Value::List(vec![Value::Int(3)]),
+            ],
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(
+            out.value,
+            Value::List(vec![Value::Int(1), Value::Int(2), Value::Int(3)])
+        );
+
+        // Mismatched element types don't verify.
+        let bad = Def {
+            params: vec![Ty::List(Box::new(Ty::Int)), Ty::List(Box::new(Ty::Text))],
+            ret: Ty::List(Box::new(Ty::Int)),
+            effects: BTreeSet::new(),
+            body: Term::Prim(PrimOp::ListCat, vec![Term::Var(1), Term::Var(0)]),
+            pre: None,
+            post: None,
+        };
+        assert!(
+            Module::build(vec![bad], 0).is_err()
+                || verify_module(
+                    &Module::build(
+                        vec![Def {
+                            params: vec![Ty::List(Box::new(Ty::Int)), Ty::List(Box::new(Ty::Text))],
+                            ret: Ty::List(Box::new(Ty::Int)),
+                            effects: BTreeSet::new(),
+                            body: Term::Prim(PrimOp::ListCat, vec![Term::Var(1), Term::Var(0)]),
+                            pre: None,
+                            post: None,
+                        }],
+                        0
+                    )
+                    .unwrap()
+                )
+                .is_err()
+        );
+
+        // Growth costs fuel: doubling a list inside a fold exhausts the
+        // budget instead of exploding memory. (16 doublings of a 4-element
+        // seed would be 262144 elements; the fuel charge stops it long before.)
+        let doubling = Def {
+            params: vec![Ty::List(Box::new(Ty::Int))],
+            ret: Ty::List(Box::new(Ty::Int)),
+            effects: BTreeSet::new(),
+            body: Term::Fold {
+                cap: 16,
+                list: Term::Iota {
+                    cap: 16,
+                    count: Box::new(Term::Int(16)),
+                }
+                .into(),
+                init: Box::new(Term::Var(0)),
+                // acc = Var 1, element = Var 0 → acc ++ acc
+                body: Box::new(Term::Prim(
+                    PrimOp::ListCat,
+                    vec![Term::Var(1), Term::Var(1)],
+                )),
+            },
+            pre: None,
+            post: None,
+        };
+        let m = Module::build(vec![doubling], 0).unwrap();
+        let seed = Value::List(vec![Value::Int(0); 4]);
+        let r = eval_call(&m, m.entry, vec![seed], 5_000);
+        assert!(
+            matches!(r, Err(WeftError::FuelExhausted)),
+            "runaway list growth is stopped by fuel, not by memory: {r:?}"
+        );
+    }
+
+    #[test]
+    fn division_is_total() {
+        let d = Def {
+            params: vec![Ty::Int, Ty::Int],
+            ret: Ty::Int,
+            effects: BTreeSet::new(),
+            body: Term::Prim(PrimOp::Div, vec![Term::Var(1), Term::Var(0)]),
+            pre: None,
+            post: None,
+        };
+        let m = Module::build(vec![d], 0).unwrap();
+        let cert = &verify_module(&m).unwrap()[&m.entry];
+        let r = eval_call(
+            &m,
+            m.entry,
+            vec![Value::Int(7), Value::Int(0)],
+            cert.fuel_bound,
+        )
+        .unwrap();
+        assert_eq!(r.value, Value::Int(0), "x/0 = 0 — no traps exist in Weft");
+    }
+}

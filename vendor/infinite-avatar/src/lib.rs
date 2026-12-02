@@ -408,3 +408,204 @@ impl<'a> AvatarBuilder<'a> {
         renderer.commit();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(id: u32, slot: AvatarSlot, name: &str) -> AvatarPart {
+        AvatarPart::mesh_part(StructuredId(id), slot, name, "mesh_key")
+    }
+
+    /// The 26 slot wire names, in Unity `AvatarSlot` declaration order — this
+    /// pins cross-runtime parity: Unity, `@pixygon/avatar`, and this crate must
+    /// all agree on these strings forever (append-only).
+    #[test]
+    fn slot_wire_names_match_the_unity_enum() {
+        let expected = [
+            "Body",
+            "SkinType",
+            "SkinTone",
+            "Eyes",
+            "Ears",
+            "Tail",
+            "Claws",
+            "Gills",
+            "Webbing",
+            "Horns",
+            "Wings",
+            "Snout",
+            "Coat",
+            "Hair",
+            "HairColor",
+            "Shirt",
+            "Pants",
+            "Shoes",
+            "Jacket",
+            "Headgear",
+            "Socks",
+            "Gloves",
+            "AccessoryHead",
+            "AccessoryBody",
+            "AccessoryLapel",
+            "Offhand",
+        ];
+        assert_eq!(AvatarSlot::ALL.len(), expected.len());
+        for (slot, want) in AvatarSlot::ALL.into_iter().zip(expected) {
+            assert_eq!(slot.name(), want);
+            assert_eq!(AvatarSlot::from_name(want), Some(slot));
+            // serde uses the same strings — the enum IS the wire format.
+            assert_eq!(serde_json::to_string(&slot).unwrap(), format!("\"{want}\""));
+        }
+    }
+
+    /// The shared avatar-v0.1 wire shape parses and round-trips.
+    #[test]
+    fn spec_speaks_the_shared_wire_shape() {
+        let spec: AvatarSpec = serde_json::from_str(
+            r#"{ "bodyHeight": 0.7, "parts": { "Body": 11010001, "Jacket": 123456 } }"#,
+        )
+        .unwrap();
+        assert_eq!(spec.body_height, 0.7);
+        assert_eq!(spec.get(AvatarSlot::Body), 11010001);
+        assert_eq!(spec.get(AvatarSlot::Jacket), 123456);
+        // Partial JSON gets defaults (bodyHeight 0.5, no parts).
+        let bare: AvatarSpec = serde_json::from_str("{}").unwrap();
+        assert_eq!(bare.body_height, 0.5);
+        assert_eq!(bare.filled_count(), 0);
+        // Round-trip preserves the shape.
+        let back: AvatarSpec =
+            serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
+        assert_eq!(back.get(AvatarSlot::Jacket), 123456);
+        assert_eq!(back.body_height, 0.7);
+        // Flat Studio config (slot-name → partId) converts both ways.
+        let config = spec.to_config();
+        assert_eq!(config["Jacket"], 123456);
+        let again = AvatarSpec::from_config(&config);
+        assert_eq!(again.get(AvatarSlot::Body), 11010001);
+    }
+
+    #[test]
+    fn slot_categories() {
+        assert_eq!(AvatarSlot::Tail.category(), SlotCategory::Biology);
+        assert!(AvatarSlot::Tail.is_biology());
+        assert_eq!(AvatarSlot::Hair.category(), SlotCategory::Hair);
+        assert_eq!(AvatarSlot::Shirt.category(), SlotCategory::Clothing);
+        assert_eq!(AvatarSlot::Offhand.category(), SlotCategory::Accessory);
+        assert!(!AvatarSlot::Shirt.is_biology());
+        // Every slot is in ALL exactly once.
+        assert_eq!(AvatarSlot::ALL.len(), 26);
+    }
+
+    #[test]
+    fn spec_get_set_clear() {
+        let mut spec = AvatarSpec::new();
+        assert_eq!(spec.body_height, 0.5);
+        assert_eq!(spec.get(AvatarSlot::Shirt), 0);
+        assert!(!spec.has(AvatarSlot::Shirt));
+
+        spec.set(AvatarSlot::Shirt, 42);
+        assert_eq!(spec.get(AvatarSlot::Shirt), 42);
+        assert!(spec.has(AvatarSlot::Shirt));
+        assert_eq!(spec.filled_count(), 1);
+
+        // Setting id 0 clears.
+        spec.set(AvatarSlot::Shirt, 0);
+        assert!(!spec.has(AvatarSlot::Shirt));
+        assert_eq!(spec.filled_count(), 0);
+    }
+
+    #[test]
+    fn race_applies_biology_defaults() {
+        let mut spec = AvatarSpec::new();
+        spec.set(AvatarSlot::Shirt, 100); // custom clothing stays
+
+        let reptilian = AvatarRaceMode::new(StructuredId(1), "Reptilian")
+            .with_default(AvatarSlot::SkinType, 7)
+            .with_default(AvatarSlot::Tail, 8)
+            .with_default(AvatarSlot::Claws, 9);
+        reptilian.apply_to(&mut spec);
+
+        assert_eq!(spec.get(AvatarSlot::SkinType), 7);
+        assert_eq!(spec.get(AvatarSlot::Tail), 8);
+        assert_eq!(spec.get(AvatarSlot::Claws), 9);
+        // Clothing untouched by race.
+        assert_eq!(spec.get(AvatarSlot::Shirt), 100);
+    }
+
+    #[test]
+    fn catalog_lookup() {
+        let mut cat = AvatarCatalog::new();
+        cat.add(part(10, AvatarSlot::Hair, "Spiky"));
+        cat.add(part(11, AvatarSlot::Hair, "Bob"));
+        cat.add(part(20, AvatarSlot::Shirt, "Tunic"));
+
+        assert_eq!(cat.len(), 3);
+        assert_eq!(cat.get(StructuredId(11)).unwrap().display_name, "Bob");
+        assert!(cat.get(StructuredId(999)).is_none());
+        assert_eq!(cat.parts_for_slot(AvatarSlot::Hair).count(), 2);
+        assert_eq!(cat.parts_for_slot(AvatarSlot::Shirt).count(), 1);
+    }
+
+    /// Records the calls the builder makes, so we can assert ordering.
+    #[derive(Default)]
+    struct RecordingRenderer {
+        log: Vec<String>,
+    }
+    impl AvatarRenderer for RecordingRenderer {
+        fn clear(&mut self) {
+            self.log.push("clear".into());
+        }
+        fn set_body(&mut self, body: &AvatarPart, h: f32) {
+            self.log.push(format!("body:{}:{}", body.display_name, h));
+        }
+        fn set_part(&mut self, slot: AvatarSlot, part: &AvatarPart) {
+            self.log
+                .push(format!("part:{:?}:{}", slot, part.display_name));
+        }
+        fn commit(&mut self) {
+            self.log.push("commit".into());
+        }
+    }
+
+    #[test]
+    fn builder_assembles_in_order() {
+        let mut cat = AvatarCatalog::new();
+        cat.add(part(1, AvatarSlot::Body, "HumanBody"));
+        cat.add(part(2, AvatarSlot::Hair, "Spiky"));
+        cat.add(part(3, AvatarSlot::Shirt, "Tunic"));
+
+        let mut spec = AvatarSpec::new();
+        spec.body_height = 0.7;
+        spec.set(AvatarSlot::Body, 1);
+        spec.set(AvatarSlot::Hair, 2);
+        spec.set(AvatarSlot::Shirt, 3);
+        spec.set(AvatarSlot::Pants, 999); // not in catalog → skipped
+
+        let mut r = RecordingRenderer::default();
+        AvatarBuilder::new(&cat).build(&spec, &mut r);
+
+        assert_eq!(r.log[0], "clear");
+        assert_eq!(r.log[1], "body:HumanBody:0.7");
+        // Body comes before parts; Hair (slot order) before Shirt.
+        let hair_idx = r.log.iter().position(|s| s.contains("Spiky")).unwrap();
+        let shirt_idx = r.log.iter().position(|s| s.contains("Tunic")).unwrap();
+        assert!(hair_idx < shirt_idx);
+        assert!(!r.log.iter().any(|s| s.contains("Pants"))); // skipped (missing)
+        assert_eq!(r.log.last().unwrap(), "commit");
+    }
+
+    #[test]
+    fn spec_serde_roundtrip() {
+        let mut spec = AvatarSpec::new();
+        spec.body_height = 0.9;
+        spec.set(AvatarSlot::Hair, 5);
+        spec.set(AvatarSlot::Tail, 8);
+
+        let json = serde_json::to_string(&spec).unwrap();
+        let back: AvatarSpec = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.body_height, 0.9);
+        assert_eq!(back.get(AvatarSlot::Hair), 5);
+        assert_eq!(back.get(AvatarSlot::Tail), 8);
+    }
+}

@@ -88,3 +88,96 @@ impl Rnd {
         Rnd { seed: self.seed, key: child_key(self.key, kind, index) }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_always_answers_the_same() {
+        assert_eq!(hash(7, 42, 3), hash(7, 42, 3));
+        assert_ne!(hash(7, 42, 3), hash(7, 42, 4));
+        assert_ne!(hash(7, 42, 3), hash(7, 43, 3));
+        assert_ne!(hash(7, 42, 3), hash(8, 42, 3));
+        let r = Rnd::new(9, 5);
+        assert_eq!(r.at(3), unit(9, 5, 3));
+        assert!((-1.0..=1.0).contains(&r.signed(3)));
+    }
+
+    #[test]
+    fn values_spread_over_the_unit_range() {
+        let n = 20_000;
+        let mut sum = 0.0f64;
+        let mut lo = 1.0f32;
+        let mut hi = 0.0f32;
+        let mut buckets = [0u32; 10];
+        for i in 0..n {
+            let v = unit(3, i, 1);
+            sum += v as f64;
+            lo = lo.min(v);
+            hi = hi.max(v);
+            buckets[((v * 10.0) as usize).min(9)] += 1;
+        }
+        let mean = sum / n as f64;
+        assert!((mean - 0.5).abs() < 0.01, "mean {mean}");
+        assert!(lo < 0.001 && hi > 0.999, "range {lo}..{hi}");
+        for (i, b) in buckets.iter().enumerate() {
+            assert!(*b > n / 20, "bucket {i} thin: {b}");
+        }
+    }
+
+    #[test]
+    fn keys_are_paths_not_order() {
+        let root = 1u32;
+        let a = child_key(root, 0, 0);
+        let b = child_key(root, 0, 1);
+        let c = child_key(root, 1, 0);
+        assert_ne!(a, b, "siblings differ");
+        assert_ne!(a, c, "a fork and a lateral of the same index differ");
+        assert_eq!(a, child_key(root, 0, 0));
+        assert_ne!(child_key(a, 0, 0), child_key(b, 0, 0), "cousins differ");
+        // 4 096 keys three generations deep, all distinct: no collisions in
+        // the sizes a plant actually reaches.
+        let mut keys: Vec<u32> = Vec::new();
+        let mut level = vec![root];
+        for _ in 0..3 {
+            let mut next = Vec::new();
+            for p in level {
+                for kind in 0..2 {
+                    for i in 0..4 {
+                        let k = child_key(p, kind, i);
+                        keys.push(k);
+                        next.push(k);
+                    }
+                }
+            }
+            level = next;
+        }
+        let n = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "keys collided");
+    }
+
+    #[test]
+    fn noise_is_a_curve_not_a_sample_count() {
+        let r = Rnd::new(5, 77);
+        for k in 0..=6 {
+            let t = k as f32 / 6.0;
+            assert_eq!(r.noise(80, 8, t), r.noise(80, 8, t));
+        }
+        let mut max = 0.0f32;
+        for k in 0..=100 {
+            max = max.max(r.noise(80, 8, k as f32 / 100.0).abs());
+        }
+        assert!(max <= 1.0 && max > 0.2, "noise should wander inside -1..1 (max {max})");
+        // Smooth: no jump between neighbouring samples.
+        let mut worst = 0.0f32;
+        for k in 0..1000 {
+            let a = r.noise(80, 8, k as f32 / 1000.0);
+            let b = r.noise(80, 8, (k + 1) as f32 / 1000.0);
+            worst = worst.max((b - a).abs());
+        }
+        assert!(worst < 0.05, "noise should be smooth (worst step {worst})");
+    }
+}

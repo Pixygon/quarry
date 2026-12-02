@@ -86,3 +86,77 @@ pub fn hang(sockets: &[Socket], top_y: f32, r: &HangRecipe) -> Vec<Placement> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sockets(n: usize) -> Vec<Socket> {
+        (0..n)
+            .map(|i| {
+                let branch = 0x1000 + i as u32 * 7;
+                Socket {
+                    name: format!("tip-{branch:08x}"),
+                    kind: SocketKind::Tip,
+                    position: [i as f32, 3.0, 0.0],
+                    direction: [0.0, 1.0, 0.0],
+                    radius: 0.01,
+                    level: (i % 3) as u32,
+                    branch,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn picks_count_and_hangs_below_the_tip() {
+        let s = sockets(30);
+        let r = HangRecipe { count: 9, min_level: 2, scale: 0.5, drop: 0.2, ..Default::default() };
+        let p = hang(&s, 0.4, &r);
+        assert_eq!(p.len(), 9);
+        for pl in &p {
+            let src = s.iter().find(|x| x.name == pl.socket).unwrap();
+            assert!(src.level >= 2);
+            // top of the thing = translation.y + top_y*scale = tip.y - drop
+            let top = pl.translation[1] + 0.4 * pl.scale[1];
+            assert!((top - (3.0 - 0.2)).abs() < 1e-4);
+        }
+        let again = hang(&s, 0.4, &r);
+        assert_eq!(
+            p.iter().map(|p| &p.socket).collect::<Vec<_>>(),
+            again.iter().map(|p| &p.socket).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_tip_decides_for_itself() {
+        // The pool changes — tips not yet sprouted, a branch cut off, the list
+        // in another order — and every tip that stays keeps its answer.
+        let all = sockets(30);
+        let r = HangRecipe { count: 0, min_level: 0, ..Default::default() };
+        let full = hang(&all, 0.4, &r);
+        let mut shuffled = all.clone();
+        shuffled.reverse();
+        let same = hang(&shuffled, 0.4, &r);
+        assert_eq!(
+            full.iter().map(|p| &p.socket).collect::<Vec<_>>(),
+            same.iter().map(|p| &p.socket).collect::<Vec<_>>(),
+            "the order sockets arrive in must not matter"
+        );
+        // Half the tree missing: the placements that remain are unchanged.
+        let half: Vec<Socket> = all.iter().take(15).cloned().collect();
+        for pl in hang(&half, 0.4, &r) {
+            let was = full.iter().find(|p| p.socket == pl.socket).expect("a tip appeared from nowhere");
+            assert_eq!(was.translation, pl.translation);
+            assert_eq!(was.scale, pl.scale);
+            assert_eq!(was.rotation, pl.rotation);
+        }
+        // And `count` takes a stable prefix: fewer fruit is a subset, not a re-roll.
+        let nine = hang(&all, 0.4, &HangRecipe { count: 9, ..r.clone() });
+        let four = hang(&all, 0.4, &HangRecipe { count: 4, ..r.clone() });
+        assert_eq!(
+            four.iter().map(|p| &p.socket).collect::<Vec<_>>(),
+            nine.iter().take(4).map(|p| &p.socket).collect::<Vec<_>>()
+        );
+    }
+}

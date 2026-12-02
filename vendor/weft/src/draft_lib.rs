@@ -1952,3 +1952,265 @@ pub fn package() -> Package {
 /// the number is written in both places deliberately — a change to either
 /// shows up as a diff instead of drifting quietly.
 const LAMP_RANGE: f32 = 9.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{eval_call, pack::link, Value};
+
+    fn call(pkg: &Package, name: &str, args: Vec<Value>) -> Value {
+        let hash = pkg
+            .export(name)
+            .unwrap_or_else(|| panic!("export '{name}'"));
+        let entry = pkg.defs.get(&hash).cloned().expect("def");
+        let module = link(&[pkg.clone()], vec![entry], 0).expect("links");
+        eval_call(&module, module.entry, args, 60_000_000)
+            .unwrap_or_else(|e| panic!("'{name}' failed: {e:?}"))
+            .value
+    }
+    fn f(v: f32) -> Value {
+        Value::Fix((v * FIX_SCALE as f32) as i64)
+    }
+    fn t(s: &str) -> Value {
+        Value::Text(s.into())
+    }
+    /// The same seam chisel uses: Weft values cross to JSON, and the plan
+    /// format reads them back.
+    fn to_json(v: &Value) -> serde_json::Value {
+        match v {
+            Value::Int(i) => serde_json::Value::from(*i),
+            Value::Fix(raw) => serde_json::Value::from(*raw as f64 / FIX_SCALE as f64),
+            Value::Bool(b) => serde_json::Value::Bool(*b),
+            Value::Text(s) => serde_json::Value::String(s.clone()),
+            Value::List(xs) => serde_json::Value::Array(xs.iter().map(to_json).collect()),
+            Value::Rec(fs) => {
+                serde_json::Value::Object(fs.iter().map(|(k, x)| (k.clone(), to_json(x))).collect())
+            }
+            Value::Action { .. } => serde_json::Value::Null,
+        }
+    }
+
+    #[test]
+    fn the_drafting_library_verifies() {
+        let pkg = package();
+        pkg.verify()
+            .expect("every figure type-checks and terminates");
+        for must in [
+            "need",
+            "join",
+            "ring_of",
+            "row_of",
+            "colonnade",
+            "hall",
+            "courtyard",
+        ] {
+            assert!(pkg.exports.contains_key(must), "exports {must}");
+        }
+    }
+
+    #[test]
+    fn a_hall_lays_itself_out_soundly() {
+        let pkg = package();
+        let v = call(
+            &pkg,
+            "hall",
+            vec![
+                t("Test Hall"),
+                f(14.0),
+                f(5.2),
+                Value::Int(12),
+                t("classical"),
+                t("marble"),
+                t("dusk"),
+            ],
+        );
+        let json = to_json(&v);
+        let plan: infinite_manifest::plan::Plan =
+            serde_json::from_value(json).expect("a hall is a plan");
+        assert_eq!(plan.name, "Test Hall");
+        assert_eq!(plan.palette.style, "classical");
+        // Twelve columns on the ring, plus the threshold arch.
+        assert_eq!(plan.needs.iter().filter(|n| n.kind == "column").count(), 12);
+        assert!(plan.needs.iter().any(|n| n.kind == "arch"));
+        // Columns sit on the ring, sized to it, and face the centre.
+        for n in plan.needs.iter().filter(|n| n.kind == "column") {
+            let r = (n.at[0] * n.at[0] + n.at[2] * n.at[2]).sqrt();
+            assert!((r - 14.0 * 0.82).abs() < 0.2, "on the ring: {r}");
+            assert!((n.h - 5.2).abs() < 0.01, "height {}", n.h);
+            assert_eq!(n.style, "classical", "the palette reached the needs");
+        }
+        // And the layout passes its own checks — floor, light, clear spawn.
+        assert!(plan.check().is_empty(), "sound hall: {:?}", plan.check());
+    }
+
+    #[test]
+    fn a_museum_hall_drafts_the_architecture_the_generator_hand_wrote() {
+        let pkg = package();
+        let titles = ["Ascent", "Empire", "Exile", "Legacy"];
+        let v = call(
+            &pkg,
+            "museum",
+            vec![
+                t("Napoleon"),
+                f(16.0),
+                f(3.8),
+                Value::Int(24),
+                f(18.0),
+                Value::List(titles.iter().map(|s| t(s)).collect()),
+                t("classical"),
+                t("marble"),
+                t("dusk"),
+            ],
+        );
+        let plan: infinite_manifest::plan::Plan =
+            serde_json::from_value(to_json(&v)).expect("a museum is a plan");
+        // The rotunda: a floor, a walled ring with openings, four wings.
+        assert!(plan.builds.iter().any(|b| b.shape == "disc"), "a floor");
+        let walls = plan.builds.iter().filter(|b| b.name == "wall").count();
+        assert!(
+            (12..=20).contains(&walls),
+            "five gates open two segments each, leaving most of the ring standing; got {walls}"
+        );
+        assert_eq!(
+            plan.builds
+                .iter()
+                .filter(|b| b.name == "wing floor")
+                .count(),
+            4
+        );
+        assert_eq!(
+            plan.builds.iter().filter(|b| b.name == "wing wall").count(),
+            8
+        );
+        assert_eq!(plan.builds.iter().filter(|b| b.name == "lintel").count(), 4);
+        // Wall segments stand ON the ring, tangent to it.
+        for w in plan.builds.iter().filter(|b| b.name == "wall") {
+            let r = (w.at[0] * w.at[0] + w.at[2] * w.at[2]).sqrt();
+            assert!((r - 16.0).abs() < 0.05, "on the ring: {r}");
+        }
+        // The gates are real holes: nothing stands across the entrance (az
+        // 180, +z) or across a wing mouth (az ±55, ±125).
+        for gate in [180.0f32, 55.0, -55.0, 125.0, -125.0] {
+            let rad = gate.to_radians();
+            let (gx, gz) = (16.0 * rad.sin(), -16.0 * rad.cos());
+            let nearest = plan
+                .builds
+                .iter()
+                .filter(|b| b.name == "wall")
+                .map(|b| ((b.at[0] - gx).powi(2) + (b.at[2] - gz).powi(2)).sqrt())
+                .fold(f32::MAX, f32::min);
+            assert!(
+                nearest > 3.0,
+                "gate at {gate}° is open (nearest wall {nearest:.1} m)"
+            );
+        }
+        // A veil at the end of every wing, and the colonnade inside the walls.
+        assert_eq!(plan.veils.len(), 4);
+        // Not "24 columns" — *no column in a doorway*. A gated ring drops the
+        // ones that would stand in the opening, so the count follows from the
+        // gates, and pinning it would only pin the bug back in.
+        let cols: Vec<_> = plan.needs.iter().filter(|n| n.name == "column").collect();
+        assert!(
+            (8..=24).contains(&cols.len()),
+            "a colonnade remains: {}",
+            cols.len()
+        );
+        for gate in [180.0f32, 55.0, -55.0, 125.0, -125.0] {
+            let rad = gate.to_radians();
+            let (gx, gz) = (16.45 * rad.sin(), -16.45 * rad.cos());
+            let nearest = cols
+                .iter()
+                .map(|c| ((c.at[0] - gx).powi(2) + (c.at[2] - gz).powi(2)).sqrt())
+                .fold(f32::MAX, f32::min);
+            assert!(
+                nearest > 3.0,
+                "gate at {gate}° is walkable (nearest column {nearest:.1} m)"
+            );
+        }
+        // The precinct: grounds, a boundary wall, and a colonnade at a scale
+        // you read from across it.
+        assert_eq!(
+            plan.needs
+                .iter()
+                .filter(|n| n.name == "outer column")
+                .count(),
+            12
+        );
+        assert!(
+            plan.builds.iter().any(|b| b.name == "grounds"),
+            "somewhere to stand"
+        );
+        let outer = plan
+            .builds
+            .iter()
+            .filter(|b| b.name == "outer wall")
+            .count();
+        assert!(
+            (28..=32).contains(&outer),
+            "a wall around the grounds; got {outer}"
+        );
+        for w in plan.builds.iter().filter(|b| b.name == "outer wall") {
+            let r = (w.at[0] * w.at[0] + w.at[2] * w.at[2]).sqrt();
+            // Weft's sine is Bhaskara's, ~0.2 % — good enough to build with,
+            // and the tolerance says so out loud rather than pretending.
+            // radius + wing + 8 m of walking room = 42, the same figure the
+            // hand-written hall arrived at — derived here instead of chosen.
+            assert!((r - 42.0).abs() < 0.15, "on the outer ring: {r}");
+        }
+        assert!(
+            plan.needs.iter().any(|n| n.name == "subject"),
+            "something at the focus"
+        );
+        // The museum says its own words: one named gate per section, hung over
+        // that section's mouth and turned to face the rotunda you read it from.
+        assert_eq!(plan.signs.len(), 4, "a name over every gate");
+        for (i, title) in titles.iter().enumerate() {
+            let sign = plan.signs.iter().find(|s| s.text == *title).expect(title);
+            let az = if i % 2 == 0 {
+                55.0 + 70.0 * (i / 2) as f32
+            } else {
+                -(55.0 + 70.0 * (i / 2) as f32)
+            };
+            let rad: f32 = az.to_radians();
+            let (gx, gz) = (16.5 * rad.sin(), -16.5 * rad.cos());
+            assert!(
+                (sign.at[0] - gx).abs() < 0.05 && (sign.at[2] - gz).abs() < 0.05,
+                "'{title}' hangs over its own gate, not someone else's: {:?}",
+                sign.at
+            );
+            assert!(
+                (sign.yaw - -az).abs() < 0.05,
+                "read from inside the rotunda"
+            );
+        }
+        // Copings cap the wall, and the walk in is stone under the arrival.
+        assert!(
+            plan.builds.iter().any(|b| b.name == "walkway"),
+            "arrivals land on stone"
+        );
+        assert_eq!(
+            plan.builds.iter().filter(|b| b.name == "coping").count(),
+            walls,
+            "every standing segment is capped"
+        );
+        assert!(plan.check().is_empty(), "sound museum: {:?}", plan.check());
+    }
+
+    #[test]
+    fn a_courtyard_lays_itself_out_soundly() {
+        let pkg = package();
+        let v = call(
+            &pkg,
+            "courtyard",
+            vec![t("Yard"), f(24.0), t("rustic"), t("sandstone"), t("day")],
+        );
+        let plan: infinite_manifest::plan::Plan =
+            serde_json::from_value(to_json(&v)).expect("a courtyard is a plan");
+        assert_eq!(plan.needs.iter().filter(|n| n.kind == "column").count(), 10);
+        assert!(
+            plan.needs.iter().any(|n| n.name == "focus"),
+            "something to walk toward"
+        );
+        assert!(plan.check().is_empty(), "sound yard: {:?}", plan.check());
+    }
+}

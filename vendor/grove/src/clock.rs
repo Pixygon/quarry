@@ -200,3 +200,80 @@ fn ramp(x: f32, a: f32, b: f32, from: f32, to: f32) -> f32 {
     }
     from + (to - from) * ((x - a) / (b - a))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maturity_runs_zero_to_one_and_stops() {
+        assert_eq!(Clock::grown().maturity(12.0), 1.0);
+        assert_eq!(Clock::at(0.0).maturity(12.0), 0.0);
+        assert!((Clock::at(6.0).maturity(12.0) - 0.5).abs() < 1e-6);
+        assert_eq!(Clock::at(40.0).maturity(12.0), 1.0, "an old tree is not a bigger tree");
+        assert!(Clock::at(12.0).is_grown(12.0));
+        assert!(!Clock::at(11.0).is_grown(12.0));
+    }
+
+    #[test]
+    fn the_long_arc_turns_where_it_says() {
+        let (grown, life) = (12.0, 160.0);
+        assert_eq!(Clock::at(3.0).stage(grown, life), Stage::Sapling);
+        assert_eq!(Clock::at(11.9).stage(grown, life), Stage::Sapling);
+        assert_eq!(Clock::at(12.0).stage(grown, life), Stage::Mature);
+        assert_eq!(Clock::at(100.0).stage(grown, life), Stage::Mature);
+        assert_eq!(Clock::at(120.0).stage(grown, life), Stage::Old);
+        assert_eq!(Clock::at(155.0).stage(grown, life), Stage::Dying);
+        assert_eq!(Clock::at(1e6).stage(grown, life), Stage::Dying);
+        // A recipe that says nothing about time shows a plant in its prime.
+        assert_eq!(Clock::grown().stage(grown, life), Stage::Mature);
+        // A species that outlives its own life curve never skips a stage.
+        assert_eq!(Clock::at(20.0).stage(24.0, 24.0), Stage::Sapling);
+    }
+
+    #[test]
+    fn the_year_goes_round() {
+        assert_eq!(Clock::grown().in_season(0.02).phase(), Phase::Bud);
+        assert_eq!(Clock::grown().in_season(0.15).phase(), Phase::Leaf);
+        assert_eq!(Clock::grown().in_season(0.35).phase(), Phase::Bloom);
+        assert_eq!(Clock::grown().in_season(0.5).phase(), Phase::Fruit);
+        assert_eq!(Clock::grown().in_season(0.75).phase(), Phase::SeedDrop);
+        assert_eq!(Clock::grown().in_season(0.9).phase(), Phase::Bare);
+        // It wraps: next year is this year.
+        assert_eq!(Clock::grown().in_season(1.35).phase(), Phase::Bloom);
+        assert_eq!(Clock::grown().in_season(-0.05).phase(), Phase::Bare);
+    }
+
+    #[test]
+    fn the_crown_comes_and_goes_with_the_year() {
+        let at = |s: f32| Clock::grown().in_season(s).leaf_fullness();
+        assert_eq!(at(0.92), 0.0, "bare in winter");
+        assert!(at(0.05) > 0.0 && at(0.05) < 0.3, "budding");
+        assert_eq!(at(0.35), 1.0, "full through bloom");
+        assert_eq!(at(0.6), 1.0, "full through fruit");
+        assert!(at(0.78) < 0.6 && at(0.78) > 0.0, "falling");
+        // No steps: the crown fills and empties smoothly all the way round.
+        let mut worst = 0.0f32;
+        for k in 0..2000 {
+            let a = at(k as f32 / 2000.0);
+            let b = at((k + 1) as f32 / 2000.0);
+            worst = worst.max((b - a).abs());
+        }
+        assert!(worst < 0.01, "the year should be continuous (worst step {worst})");
+        // Green in summer, turned by the drop.
+        assert_eq!(Clock::grown().in_season(0.4).autumn(), 0.0);
+        assert_eq!(Clock::grown().in_season(0.83).autumn(), 1.0);
+    }
+
+    #[test]
+    fn a_clock_round_trips_through_json() {
+        let json = serde_json::to_string(&Clock::at(3.5)).unwrap();
+        let back: Clock = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.age, Some(3.5));
+        // An empty clock is a grown plant, so old recipes show what they always did.
+        let empty: Clock = serde_json::from_str("{}").unwrap();
+        assert!(empty.age.is_none());
+        assert_eq!(serde_json::to_string(&Stage::Sapling).unwrap(), "\"sapling\"");
+        assert_eq!(serde_json::to_string(&Phase::SeedDrop).unwrap(), "\"seeddrop\"");
+    }
+}

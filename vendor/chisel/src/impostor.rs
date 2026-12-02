@@ -111,3 +111,46 @@ fn quad(m: &mut MeshData, center: [f32; 3], half: f32, yaw_deg: f32, col: u32, r
     }
     m.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eight_views_become_eight_quads_and_a_cutout_atlas() {
+        let cube = Built {
+            name: "cube".into(),
+            parts: vec![BuiltPart { name: "c".into(), mesh: crate::builtin::cube(), baked: None, color: [0.8, 0.3, 0.2, 1.0], emissive: 0.0, finish: Default::default(), double_sided: false }],
+        };
+        let imp = impostor(&cube, 64).unwrap();
+        assert_eq!(imp.parts.len(), 1);
+        let m = &imp.parts[0].mesh;
+        assert_eq!(m.positions.len(), 8 * 4);
+        assert_eq!(m.indices.len(), 8 * 6);
+        let b = imp.parts[0].baked.as_ref().unwrap();
+        assert_eq!(b.size, 64 * 3);
+        // The cube is in the picture, and so is the air around it.
+        let alpha: Vec<u8> = b.albedo.chunks_exact(4).map(|p| p[3]).collect();
+        assert!(alpha.iter().any(|a| *a == 255), "something was drawn");
+        assert!(alpha.iter().any(|a| *a == 0), "and the rest is transparent");
+        // The unused ninth tile is empty.
+        let tile = 64usize;
+        let (col, row) = (2usize, 2usize);
+        let i = ((row * tile + tile / 2) * b.size as usize + col * tile + tile / 2) * 4;
+        assert_eq!(b.albedo[i + 3], 0);
+        // It exports as a cutout, with the atlas inside.
+        let glb = crate::model::export_glb(&imp).unwrap();
+        let text = String::from_utf8_lossy(&glb).to_string();
+        assert!(text.contains(r#""alphaMode":"MASK""#));
+        // Every quad faces outward from the centre and is a unit normal.
+        for k in 0..8 {
+            let n = m.normals[k * 4];
+            let c = m.positions[k * 4..k * 4 + 4].iter().fold([0.0f32; 3], |a, p| [a[0] + p[0] / 4.0, a[1] + p[1] / 4.0, a[2] + p[2] / 4.0]);
+            assert!((n[0] * n[0] + n[1] * n[1] + n[2] * n[2] - 1.0).abs() < 1e-4);
+            assert!(c[0] * n[0] + c[2] * n[2] > -1e-4, "quad {k} faces its camera");
+        }
+        // Same model, same impostor.
+        let again = impostor(&cube, 64).unwrap();
+        assert_eq!(again.parts[0].baked.as_ref().unwrap().albedo, b.albedo);
+    }
+}

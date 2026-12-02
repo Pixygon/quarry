@@ -151,3 +151,44 @@ pub enum IdDomain {
     /// Category outside defined ranges
     Unknown,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_and_decodes_components() {
+        let id = StructuredId::new(21, 1, 23);
+        assert_eq!(id.0, 21_01_0023);
+        assert_eq!(id.category(), 21);
+        assert_eq!(id.subcategory(), 1);
+        assert_eq!(id.number(), 23);
+        assert_eq!(id.to_id_string(), "21010023");
+    }
+
+    #[test]
+    fn parses_and_validates_raw() {
+        assert_eq!(
+            StructuredId::parse("21010023"),
+            Some(StructuredId(21010023))
+        );
+        assert!(StructuredId::from_raw(0).is_none(), "category 0 is invalid");
+        assert!(StructuredId::try_new(0, 0, 1).is_none());
+    }
+
+    #[test]
+    fn domain_follows_category_ranges() {
+        assert_eq!(StructuredId::new(11, 0, 1).domain(), IdDomain::Actors);
+        assert_eq!(StructuredId::new(21, 0, 1).domain(), IdDomain::Items);
+        assert_eq!(StructuredId::new(99, 0, 1).domain(), IdDomain::Unknown);
+    }
+
+    #[test]
+    fn serde_accepts_string_or_number() {
+        let from_str: StructuredId = serde_json::from_str("\"21010023\"").unwrap();
+        let from_num: StructuredId = serde_json::from_str("21010023").unwrap();
+        assert_eq!(from_str, from_num);
+        // Serializes back to the canonical 8-digit string.
+        assert_eq!(serde_json::to_string(&from_str).unwrap(), "\"21010023\"");
+    }
+}

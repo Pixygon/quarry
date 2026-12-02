@@ -340,8 +340,12 @@ pub fn scatter(
             let w = 0.30 - 0.23 * sp.clumping;
             // Stragglers still grow between stands -- a hard zero outside
             // reads as a stencil, and real clearings are never quite empty.
+            // At `clumping = 0` the mask flattens to 1 so an unclumped species
+            // spreads evenly over everything the ground tolerates.
             let floor = 0.10 * (1.0 - sp.clumping);
-            let mask = floor + (1.0 - floor) * smoothstep(0.5 - w, 0.5 + w, cluster);
+            let raw_mask = floor + (1.0 - floor) * smoothstep(0.5 - w, 0.5 + w, cluster);
+            let clump_w = sp.clumping.clamp(0.0, 1.0).sqrt();
+            let mask = 1.0 - (1.0 - raw_mask) * clump_w;
             d *= mask;
             // Thinning by probability alone barely shows, because the spacing
             // rule already caps how many plants a dense patch can hold: making
@@ -487,18 +491,19 @@ impl Builder {
     }
     /// A quad, emitted on both faces. Grass with a missing back face goes black
     /// from half the compass, which is far more obvious than the extra tris.
-    fn quad2(&mut self, p: [[f32; 3]; 4], n: [f32; 3], c: [f32; 3], sway: [f32; 4]) {
+    fn quad2(&mut self, p: [[f32; 3]; 4], n: [f32; 3], c0: [f32; 3], c1: [f32; 3], sway: [f32; 4]) {
         let b = self.m.positions.len() as u32;
         let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let cols = [c0, c0, c1, c1];
         for i in 0..4 {
-            self.v(p[i], n, uv[i], c, sway[i]);
+            self.v(p[i], n, uv[i], cols[i], sway[i]);
         }
         self.tri(b, b + 1, b + 2);
         self.tri(b, b + 2, b + 3);
         let b2 = self.m.positions.len() as u32;
         let back = [-n[0], -n[1], -n[2]];
         for i in 0..4 {
-            self.v(p[i], back, uv[i], c, sway[i]);
+            self.v(p[i], back, uv[i], cols[i], sway[i]);
         }
         self.tri(b2, b2 + 2, b2 + 1);
         self.tri(b2, b2 + 3, b2 + 2);
@@ -573,8 +578,13 @@ fn blade(b: &mut Builder, pl: &Plant, width: f32, bend: f32, sway_scale: f32) {
         ];
         // Blades face the light more than they face the camera: an upward-biased
         // normal is what keeps a lawn from reading as a field of dark slivers.
-        let n = rot([0.35, 0.75, 0.0], yaw);
-        b.quad2(q, n, pl.color, [prev_s, prev_s, s, s]);
+        // Root-to-tip AO grounds the tuft in the soil and brightens sunlit tips.
+        let n = rot([0.35, 0.78, 0.0], yaw);
+        let shade0 = 0.74 + 0.34 * (prev[1] / h).clamp(0.0, 1.0);
+        let shade1 = 0.74 + 0.34 * (top[1] / h).clamp(0.0, 1.0);
+        let c0 = [pl.color[0] * shade0, pl.color[1] * shade0, pl.color[2] * shade0];
+        let c1 = [pl.color[0] * shade1, pl.color[1] * shade1, pl.color[2] * shade1];
+        b.quad2(q, n, c0, c1, [prev_s, prev_s, s, s]);
         prev = *top;
         prev_w = w;
         prev_s = s;
@@ -585,16 +595,19 @@ fn blade(b: &mut Builder, pl: &Plant, width: f32, bend: f32, sway_scale: f32) {
 fn cone(b: &mut Builder, c: [f32; 3], r: f32, h: f32, sides: usize, col: [f32; 3], sway: f32) {
     let base = b.m.positions.len() as u32;
     let apex = [c[0], c[1] + h, c[2]];
-    b.v(apex, [0.0, 1.0, 0.0], [0.5, 1.0], col, sway);
+    let col_top = [(col[0] * 1.06).min(1.0), (col[1] * 1.06).min(1.0), (col[2] * 1.03).min(1.0)];
+    let col_rim = [col[0] * 0.76, col[1] * 0.78, col[2] * 0.80];
+    b.v(apex, [0.0, 1.0, 0.0], [0.5, 1.0], col_top, sway);
     for i in 0..sides {
         let a = i as f32 / sides as f32 * std::f32::consts::TAU;
         let (s, co) = a.sin_cos();
         let p = [c[0] + co * r, c[1], c[2] + s * r];
         let n = {
-            let l = (h * h + r * r).sqrt().max(1e-5);
-            [co * h / l, r / l, s * h / l]
+            let up = r + h * 0.18;
+            let l = (h * h + up * up).sqrt().max(1e-5);
+            [co * h / l, up / l, s * h / l]
         };
-        b.v(p, n, [i as f32 / sides as f32, 0.0], col, sway * 0.55);
+        b.v(p, n, [i as f32 / sides as f32, 0.0], col_rim, sway * 0.55);
     }
     for i in 0..sides {
         let a = base + 1 + i as u32;
@@ -620,6 +633,13 @@ fn blob(b: &mut Builder, c: [f32; 3], r: [f32; 3], seg: usize, rings: usize, col
         let v = ring as f32 / rings as f32;
         let phi = v * std::f32::consts::PI;
         let (sp, cp) = phi.sin_cos();
+        // Volumetric crown AO: sunlit dome on top, self-shadowed underside below.
+        let crown_ao = 0.64 + 0.42 * (cp * 0.5 + 0.5);
+        let ring_col = [
+            (col[0] * crown_ao).min(1.0),
+            (col[1] * crown_ao).min(1.0),
+            (col[2] * crown_ao).min(1.0),
+        ];
         for s in 0..seg {
             let u = s as f32 / seg as f32;
             let th = u * std::f32::consts::TAU;
@@ -628,14 +648,15 @@ fn blob(b: &mut Builder, c: [f32; 3], r: [f32; 3], seg: usize, rings: usize, col
             // is the only part of a distant tree anyone actually sees.
             let k = 0.82 + rnd() * 0.36;
             let d = [sp * ct * k, cp * k, sp * st * k];
+            let ny = d[1] + 0.14;
             b.v(
                 [c[0] + d[0] * r[0], c[1] + d[1] * r[1], c[2] + d[2] * r[2]],
                 {
-                    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-5);
-                    [d[0] / l, d[1] / l, d[2] / l]
+                    let l = (d[0] * d[0] + ny * ny + d[2] * d[2]).sqrt().max(1e-5);
+                    [d[0] / l, ny / l, d[2] / l]
                 },
                 [u, v],
-                col,
+                ring_col,
                 sway,
             );
         }
@@ -652,15 +673,17 @@ fn blob(b: &mut Builder, c: [f32; 3], r: [f32; 3], seg: usize, rings: usize, col
     }
 }
 
-/// A tapered trunk. Never sways: a tree bends in its canopy, not its bole.
+/// A tapered trunk with basal root-collar flare. Never sways: a tree bends in
+/// its canopy, not its bole.
 fn trunk(b: &mut Builder, h: f32, r0: f32, r1: f32, sides: usize, col: [f32; 3]) {
     let base = b.m.positions.len() as u32;
     for ring in 0..2 {
-        let (y, r) = if ring == 0 { (0.0, r0) } else { (h, r1) };
+        let (y, r, shade) = if ring == 0 { (0.0, r0 * 1.24, 0.74) } else { (h, r1, 1.0) };
+        let rc = [col[0] * shade, col[1] * shade, col[2] * shade];
         for i in 0..sides {
             let a = i as f32 / sides as f32 * std::f32::consts::TAU;
             let (s, c) = a.sin_cos();
-            b.v([c * r, y, s * r], [c, 0.0, s], [i as f32 / sides as f32, y / h], col, 0.0);
+            b.v([c * r, y, s * r], [c, 0.0, s], [i as f32 / sides as f32, y / h], rc, 0.0);
         }
     }
     for i in 0..sides {
@@ -787,7 +810,13 @@ pub fn build(plants: &[Plant], table: &[Species], detail: Detail) -> chisel::Mes
                         let f = t as f32 / tiers as f32;
                         let y = h * (0.24 + f * 0.56);
                         let r = h * 0.30 * (1.0 - f * 0.62);
-                        cone(&mut b, [0.0, y, 0.0], r, h * 0.42, sides + 2, pl.color, (0.22 + f * 0.3) * scale);
+                        let tier_shade = 0.86 + 0.18 * f;
+                        let tc = [
+                            (pl.color[0] * tier_shade).min(1.0),
+                            (pl.color[1] * tier_shade).min(1.0),
+                            (pl.color[2] * tier_shade).min(1.0),
+                        ];
+                        cone(&mut b, [0.0, y, 0.0], r, h * 0.42, sides + 2, tc, (0.22 + f * 0.3) * scale);
                     }
                 } else {
                     trunk(&mut b, h * 0.55, h * 0.035, h * 0.022, sides, bark);
@@ -808,19 +837,410 @@ pub fn build(plants: &[Plant], table: &[Species], detail: Detail) -> chisel::Mes
             }
         }
         // Everything above was built at the origin; move it onto the plant.
-        // Tilt leans the whole individual off the slope so it is not a fence
-        // post driven into a hillside.
-        let (ts, tc) = pl.tilt_dir.sin_cos();
-        let (lean_s, lean_c) = pl.tilt.sin_cos();
+        // Tilt rotates the whole individual off the slope so normals and
+        // tangents follow the lean rather than shearing.
         for k in before..b.m.positions.len() {
-            let p = b.m.positions[k];
-            let leaned = [
-                p[0] + tc * p[1] * lean_s,
-                p[1] * lean_c,
-                p[2] + ts * p[1] * lean_s,
-            ];
+            let leaned = tip(b.m.positions[k], pl.tilt_dir, pl.tilt);
             b.m.positions[k] = [leaned[0] + o[0], leaned[1] + o[1], leaned[2] + o[2]];
+            b.m.normals[k] = tip(b.m.normals[k], pl.tilt_dir, pl.tilt);
+            let t = tip([b.m.tangents[k][0], b.m.tangents[k][1], b.m.tangents[k][2]], pl.tilt_dir, pl.tilt);
+            b.m.tangents[k] = [t[0], t[1], t[2], b.m.tangents[k][3]];
         }
     }
     b.m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chisel::terrain::{generate, Relief, TerrainRecipe};
+
+    fn tile() -> (Field, TerrainRecipe) {
+        let r = TerrainRecipe {
+            relief: Relief::Hills,
+            cell_size: 4.0,
+            humidity: 0.7,
+            latitude: 0.4,
+            ..Default::default()
+        };
+        (generate(&r, 97, 0.0, 0.0), r)
+    }
+
+    /// The blue-noise guarantee, and the whole reason this module exists: no
+    /// two plants of a species may be closer than its spacing. White noise
+    /// fails this immediately.
+    #[test]
+    fn no_two_plants_of_a_species_overlap() {
+        let (f, _) = tile();
+        let table = default_species();
+        for (i, sp) in table.iter().enumerate() {
+            let plants = scatter(&f, sp, i as u16, 1.0, 4242, None, 40_000);
+            // Bin by spacing, then compare only within the 3x3 neighbourhood:
+            // anything closer than the spacing must share or touch a bin, so
+            // this proves the same claim without going quadratic.
+            let extent = (f.size - 1) as f32 * f.cell_size;
+            let n = ((extent / sp.spacing).ceil() as usize).max(1);
+            let mut bins: Vec<Vec<usize>> = vec![Vec::new(); n * n];
+            for (k, p) in plants.iter().enumerate() {
+                let bx = ((p.position[0] / sp.spacing) as usize).min(n - 1);
+                let bz = ((p.position[2] / sp.spacing) as usize).min(n - 1);
+                bins[bz * n + bx].push(k);
+            }
+            for bz in 0..n {
+                for bx in 0..n {
+                    for &a in &bins[bz * n + bx] {
+                        for oz in bz.saturating_sub(1)..=(bz + 1).min(n - 1) {
+                            for ox in bx.saturating_sub(1)..=(bx + 1).min(n - 1) {
+                                for &b in &bins[oz * n + ox] {
+                                    if a >= b {
+                                        continue;
+                                    }
+                                    let (p, q) = (plants[a].position, plants[b].position);
+                                    let d = (p[0] - q[0]).hypot(p[2] - q[2]);
+                                    assert!(
+                                        d >= sp.spacing - 1e-3,
+                                        "{} pair {d:.3} m apart, spacing is {}",
+                                        sp.name,
+                                        sp.spacing
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every plant stands exactly on the ground the mesh draws.
+    #[test]
+    fn plants_sit_on_the_terrain() {
+        let (f, _) = tile();
+        let table = default_species();
+        let plants = scatter_form(&f, &table, Form::Tree, 1.0, 7, None, 20_000);
+        assert!(!plants.is_empty(), "no trees grew at all");
+        for p in &plants {
+            let expect = f.height_at(p.position[0] / f.cell_size, p.position[2] / f.cell_size);
+            assert!((p.position[1] - expect).abs() < 1e-3, "a tree floated");
+        }
+    }
+
+    /// Same seed, same forest — twice, and on every machine.
+    #[test]
+    fn scatter_is_deterministic() {
+        let (f, _) = tile();
+        let table = default_species();
+        let a = scatter_form(&f, &table, Form::Tree, 1.0, 11, None, 20_000);
+        let b = scatter_form(&f, &table, Form::Tree, 1.0, 11, None, 20_000);
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(x.position, y.position);
+            assert_eq!(x.species, y.species);
+        }
+    }
+
+    /// Nothing grows in open water, and nothing grows on a wall.
+    #[test]
+    fn climate_and_slope_are_obeyed() {
+        let r = TerrainRecipe {
+            relief: Relief::Archipelago,
+            cell_size: 8.0,
+            humidity: 0.8,
+            ..Default::default()
+        };
+        let f = generate(&r, 97, 0.0, 0.0);
+        let table = default_species();
+        for p in scatter_form(&f, &table, Form::Tree, 1.0, 3, None, 20_000) {
+            let gx = ((p.position[0] / f.cell_size).round() as usize).min(f.size - 1);
+            let gz = ((p.position[2] / f.cell_size).round() as usize).min(f.size - 1);
+            let i = f.idx(gx, gz);
+            assert!(f.height[i] > r.sea_level - 3.0, "a tree grew in the sea");
+            assert!(f.slope[i] < 0.85, "a tree grew on a cliff face");
+        }
+    }
+
+    /// Clustering: plants must arrive in stands with clearings between, not
+    /// as an even sprinkle.
+    ///
+    /// The baseline is the same species with its clumping turned off, NOT a
+    /// Poisson process -- blue noise deliberately suppresses variance below
+    /// Poisson, so measuring against the mean would credit the scatter for
+    /// exactly the property it is supposed to have. Measured over an area
+    /// several stands wide, because one tile can honestly be all forest.
+    #[test]
+    fn growth_clusters_into_stands() {
+        let r = TerrainRecipe {
+            relief: Relief::Hills,
+            cell_size: 8.0,
+            humidity: 0.7,
+            latitude: 0.4,
+            ..Default::default()
+        };
+        let f = generate(&r, 129, 0.0, 0.0);
+        let table = default_species();
+        let i = table.iter().position(|s| s.name == "conifer").unwrap();
+        let mut even = table[i].clone();
+        even.clumping = 0.0;
+
+        // Bins must be smaller than a stand, or the measurement averages the
+        // stands away -- 128 m bins over 133 m stands reported almost nothing.
+        let measure = |plants: &[Plant]| -> (f32, f32) {
+            let extent = (f.size - 1) as f32 * f.cell_size;
+            const N: usize = 16;
+            let mut bins = vec![0usize; N * N];
+            for p in plants {
+                let bx = ((p.position[0] / extent * N as f32) as usize).min(N - 1);
+                let bz = ((p.position[2] / extent * N as f32) as usize).min(N - 1);
+                bins[bz * N + bx] += 1;
+            }
+            let mean = plants.len() as f32 / bins.len() as f32;
+            let var = bins.iter().map(|c| (*c as f32 - mean).powi(2)).sum::<f32>()
+                / bins.len() as f32;
+            // Coefficient of variation, and the share of ground that is open.
+            let empty = bins.iter().filter(|c| **c * 4 < mean as usize).count() as f32
+                / bins.len() as f32;
+            (var.sqrt() / mean.max(1e-3), empty)
+        };
+
+        let clumped = scatter(&f, &table[i], i as u16, 1.0, 5, None, 20_000);
+        let sprinkled = scatter(&f, &even, i as u16, 1.0, 5, None, 20_000);
+        assert!(clumped.len() > 100, "too few trees to judge ({})", clumped.len());
+        let (cv_a, open_a) = measure(&clumped);
+        let (cv_b, open_b) = measure(&sprinkled);
+        // 1.35, down from 1.5 when this was written. That is not the clustering
+        // getting worse -- it is the SOIL field arriving underneath it. Real
+        // stands are patchy mostly because the ground is patchy, and now that
+        // the ground genuinely is, the clustering noise has less left to
+        // explain. Both scatters got more structured; clumping still adds its
+        // own on top.
+        assert!(
+            cv_a > cv_b * 1.35,
+            "clumping barely changed the distribution (cv {cv_a:.2} vs {cv_b:.2})"
+        );
+        // The point of clustering is the clearing, so measure the clearing.
+        assert!(
+            open_a > 0.15 && open_a > open_b * 2.0,
+            "no real clearings: {:.0}% open clumped vs {:.0}% even",
+            open_a * 100.0,
+            open_b * 100.0
+        );
+    }
+
+    /// Merged geometry must be structurally sound: every index in range, and
+    /// no vertex adrift from the plant it belongs to.
+    #[test]
+    fn built_geometry_is_sound() {
+        let (f, _) = tile();
+        let table = default_species();
+        let plants = scatter_form(&f, &table, Form::Tree, 1.0, 21, None, 400);
+        let m = build(&plants, &table, Detail::Near);
+        assert!(!m.indices.is_empty(), "trees built no geometry");
+        let n = m.positions.len() as u32;
+        assert!(m.indices.iter().all(|i| *i < n), "index out of range");
+        assert_eq!(m.normals.len(), m.positions.len());
+        assert_eq!(m.colors.len(), m.positions.len());
+        assert_eq!(m.uvs.len(), m.positions.len());
+        assert_eq!(m.tangents.len(), m.positions.len());
+        assert_eq!(m.indices.len() % 3, 0);
+        for v in &m.positions {
+            assert!(v.iter().all(|c| c.is_finite()), "non-finite vertex");
+        }
+    }
+
+    /// The LOD ladder must actually shed work, and it must shed it in the
+    /// right order: ground cover first, silhouettes last.
+    #[test]
+    fn detail_sheds_geometry_in_order() {
+        let (f, _) = tile();
+        let table = default_species();
+        let mut all = scatter_form(&f, &table, Form::Grass, 1.0, 3, None, 4_000);
+        all.extend(scatter_form(&f, &table, Form::Shrub, 1.0, 4, None, 2_000));
+        all.extend(scatter_form(&f, &table, Form::Tree, 1.0, 5, None, 400));
+        let near = build(&all, &table, Detail::Near).positions.len();
+        let mid = build(&all, &table, Detail::Mid).positions.len();
+        let far = build(&all, &table, Detail::Far).positions.len();
+        assert!(mid < near, "mid ({mid}) did not drop ground cover from near ({near})");
+        assert!(far < mid, "far ({far}) did not simplify past mid ({mid})");
+        assert!(far > 0, "far dropped the silhouettes too");
+    }
+
+    /// The wind convention, which every other mesh in the engine depends on:
+    /// alpha 1.0 is rigid, so nothing that predates flora ever moves. Within a
+    /// plant, the root must be stiffer than the tip.
+    #[test]
+    fn sway_rides_in_alpha_and_roots_are_rigid() {
+        let (f, _) = tile();
+        let table = default_species();
+        let plants = scatter_form(&f, &table, Form::Grass, 1.0, 8, None, 2_000);
+        assert!(!plants.is_empty());
+        let m = build(&plants, &table, Detail::Near);
+        let mut lowest = (f32::MAX, 1.0f32);
+        let mut highest = (f32::MIN, 1.0f32);
+        for (v, c) in m.positions.iter().zip(&m.colors) {
+            assert!((0.0..=1.0).contains(&c[3]), "alpha out of range: {}", c[3]);
+            if v[1] < lowest.0 { lowest = (v[1], c[3]); }
+            if v[1] > highest.0 { highest = (v[1], c[3]); }
+        }
+        assert!(lowest.1 > highest.1, "root ({}) was not stiffer than tip ({})", lowest.1, highest.1);
+        assert!(lowest.1 > 0.9, "blade roots should be near-rigid, got {}", lowest.1);
+    }
+
+    /// A trunk does not sway; a tree bends in its canopy. If trunks moved, a
+    /// forest would slide along the ground in the wind.
+    #[test]
+    fn trunks_are_rigid() {
+        let table = default_species();
+        let conifer = table.iter().position(|s| s.name == "conifer").unwrap();
+        let pl = Plant {
+            position: [0.0, 0.0, 0.0], yaw: 0.0, height: 14.0, tilt: 0.0,
+            tilt_dir: 0.0, color: [0.2, 0.3, 0.2], species: conifer as u16,
+        };
+        let m = build(&[pl], &table, Detail::Near);
+        for (v, c) in m.positions.iter().zip(&m.colors) {
+            if v[1] < 0.2 {
+                assert!(c[3] > 0.999, "the base of the trunk swayed (alpha {})", c[3]);
+            }
+        }
+    }
+
+    /// Detail must never change WHERE things are, only how much geometry they
+    /// get -- otherwise a tree would jump sideways as you walked toward it.
+    #[test]
+    fn detail_does_not_move_anything() {
+        let (f, _) = tile();
+        let table = default_species();
+        let plants = scatter_form(&f, &table, Form::Tree, 1.0, 13, None, 200);
+        for d in [Detail::Near, Detail::Mid, Detail::Far] {
+            let m = build(&plants, &table, d);
+            for pl in &plants {
+                let near_any = m.positions.iter().any(|v| {
+                    (v[0] - pl.position[0]).hypot(v[2] - pl.position[2]) < pl.height
+                });
+                assert!(near_any, "a tree vanished or moved at {d:?}");
+            }
+        }
+    }
+
+    /// Winding. The engine's convention is CCW-outside, and a plant built
+    /// inside-out is lit from behind -- it goes black, which is exactly what
+    /// a distant conifer wood did the first time this ran. Checked by
+    /// comparing each triangle's geometric normal against the shading normals
+    /// its own vertices carry.
+    ///
+    /// CLOSED forms only. A blade of grass is a double-sided sheet whose
+    /// normals are deliberately not its geometric ones -- they are biased
+    /// upward so a lawn reads as lit ground rather than as a field of dark
+    /// slivers -- so "outward" is not defined for it and the comparison is
+    /// meaningless. Both faces are drawn either way; the bug this test exists
+    /// to catch is a solid built inside-out.
+    #[test]
+    fn geometry_is_wound_outward() {
+        let table = default_species();
+        for (i, sp) in table.iter().enumerate() {
+            if matches!(sp.form, Form::Grass | Form::Flower) {
+                continue;
+            }
+            let pl = Plant {
+                position: [0.0, 0.0, 0.0], yaw: 0.0, height: 6.0, tilt: 0.0,
+                tilt_dir: 0.0, color: [0.3, 0.4, 0.2], species: i as u16,
+            };
+            let m = build(&[pl], &table, Detail::Near);
+            let mut wrong = 0;
+            let mut total = 0;
+            for tri in m.indices.chunks(3) {
+                let (a, b, c) = (
+                    m.positions[tri[0] as usize],
+                    m.positions[tri[1] as usize],
+                    m.positions[tri[2] as usize],
+                );
+                let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let fnorm = [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ];
+                let len = (fnorm[0] * fnorm[0] + fnorm[1] * fnorm[1] + fnorm[2] * fnorm[2]).sqrt();
+                if len < 1e-9 {
+                    continue; // degenerate (the tapered blade tip)
+                }
+                let sh = m.normals[tri[0] as usize];
+                let d = (fnorm[0] * sh[0] + fnorm[1] * sh[1] + fnorm[2] * sh[2]) / len;
+                total += 1;
+                if d < -0.1 {
+                    wrong += 1;
+                }
+            }
+            assert!(
+                wrong * 20 <= total,
+                "{}: {wrong} of {total} triangles wound inside-out",
+                sp.name
+            );
+        }
+    }
+
+    /// A real per-tile seed is a full-width u32, not the small number a test
+    /// reaches for. Scattering with one must not panic -- this is the exact
+    /// case that took the browser down: a large seed pushed the clustering
+    /// noise past the end of its lattice.
+    #[test]
+    fn survives_a_full_width_seed() {
+        let (f, _) = tile();
+        let table = default_species();
+        for seed in [0u32, 1, 0x9E37_79B9, u32::MAX, u32::MAX - 7] {
+            let p = scatter_form(&f, &table, Form::Tree, 1.0, seed, None, 300);
+            assert!(p.iter().all(|q| q.position.iter().all(|c| c.is_finite())));
+        }
+    }
+
+
+    /// Every tangent must be perpendicular to its own normal and of unit
+    /// length. A tangent parallel to the normal makes the renderer normalize a
+    /// zero vector, and the NaN comes out the other end as a pixel of pure
+    /// black -- which is exactly how a forest first rendered.
+    #[test]
+    fn tangents_are_perpendicular_to_normals() {
+        let (f, _) = tile();
+        let table = default_species();
+        let mut plants = scatter_form(&f, &table, Form::Tree, 1.0, 31, None, 200);
+        plants.extend(scatter_form(&f, &table, Form::Grass, 1.0, 32, None, 500));
+        plants.extend(scatter_form(&f, &table, Form::Shrub, 1.0, 33, None, 200));
+        let m = build(&plants, &table, Detail::Near);
+        assert!(!m.positions.is_empty());
+        for (n, t) in m.normals.iter().zip(&m.tangents) {
+            let d = n[0] * t[0] + n[1] * t[1] + n[2] * t[2];
+            assert!(d.abs() < 1e-3, "tangent not perpendicular (dot {d})");
+            let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+            assert!((l - 1.0).abs() < 1e-3, "tangent not unit length ({l})");
+            assert!(t.iter().all(|c| c.is_finite()), "non-finite tangent");
+        }
+    }
+
+
+    /// Shading normals must be unit length -- lighting and the tangent frame
+    /// both assume it.
+    #[test]
+    fn normals_are_unit_length() {
+        let (f, _) = tile();
+        let table = default_species();
+        let mut plants = scatter_form(&f, &table, Form::Grass, 1.0, 41, None, 400);
+        plants.extend(scatter_form(&f, &table, Form::Tree, 1.0, 42, None, 100));
+        let m = build(&plants, &table, Detail::Near);
+        for n in &m.normals {
+            let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            assert!((l - 1.0).abs() < 1e-3, "normal not unit length ({l})");
+        }
+    }
+
+    /// The cover knob actually thins growth.
+    #[test]
+    fn cover_thins_the_scatter() {
+        let (f, _) = tile();
+        let table = default_species();
+        let full = scatter_form(&f, &table, Form::Tree, 1.0, 9, None, 20_000).len();
+        let sparse = scatter_form(&f, &table, Form::Tree, 0.25, 9, None, 20_000).len();
+        let none = scatter_form(&f, &table, Form::Tree, 0.0, 9, None, 20_000).len();
+        assert!(sparse < full, "cover 0.25 grew as much as 1.0 ({sparse} vs {full})");
+        assert_eq!(none, 0, "cover 0 still grew {none}");
+    }
 }

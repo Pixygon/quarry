@@ -504,6 +504,24 @@ fn parse_shape_node(el: &Element) -> Result<crate::shape::Shape, String> {
                 r2: f("r2", if el.tag == "torus" { 0.15 } else { 0.0 }),
                 rounded: f("rounded", 0.0),
                 axis: el.attrs.get("axis").cloned().unwrap_or_else(|| "y".into()),
+                shell: f("shell", 0.0),
+                bevel: f("bevel", 0.0),
+                displace: el.attrs.get("displace").cloned().unwrap_or_default(),
+                displace_amp: el
+                    .attrs
+                    .get("displace-amp")
+                    .or_else(|| el.attrs.get("displace_amp"))
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .unwrap_or(0.0),
+                displace_scale: el
+                    .attrs
+                    .get("displace-scale")
+                    .or_else(|| el.attrs.get("displace_scale"))
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .unwrap_or(0.0),
+                seed: f("seed", 0.0) as u32,
+                taper: f("taper", 0.0),
+                twist: f("twist", 0.0),
             }))
         }
         "blend" | "cut" | "union" | "intersect" => {
@@ -1971,5 +1989,563 @@ impl<'a> Parser<'a> {
         } else {
             Err(format!("expected '{c}' at byte {}", self.i))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn models_stamp_with_transform_and_recursion_is_bounded() {
+        let m = compile(
+            r#"<world id="w" title="W">
+                 <model name="lantern">
+                   <cube id="base" at="0 0.5 0" scale="1 1 1"/>
+                   <cube id="top" at="0 1.25 0" scale="0.5 0.5 0.5"/>
+                 </model>
+                 <use model="lantern" at="10 0 0"/>
+                 <use model="lantern" at="0 0 -10" yaw="90" scale="2"/>
+               </world>"#,
+        )
+        .unwrap();
+        // Two stamps × two parts; the definition itself emitted nothing.
+        let parts: Vec<_> = m
+            .placements
+            .iter()
+            .filter(|p| p.name == "base" || p.name == "top")
+            .collect();
+        assert_eq!(parts.len(), 4);
+        // Stamp 1: plain translation.
+        let b1 = m
+            .placements
+            .iter()
+            .find(|p| p.name == "base" && p.position[0] > 5.0)
+            .unwrap();
+        assert_eq!(b1.position, [10.0, 0.5, 10.0 * 0.0]);
+        // Stamp 2: scaled ×2 (top sits at 2×1.25 above) and yawed 90°.
+        let t2 = m
+            .placements
+            .iter()
+            .find(|p| p.name == "top" && p.position[2] < -5.0)
+            .expect("second stamp's top");
+        assert!(
+            (t2.position[1] - 2.5).abs() < 1e-4,
+            "scaled height: {:?}",
+            t2.position
+        );
+        assert_eq!(t2.scale, [1.0, 1.0, 1.0], "0.5 × 2");
+        // Unknown model and self-use both fail loudly.
+        assert!(
+            compile(r#"<world id="w" title="W"><use model="ghost" at="0 0 0"/></world>"#).is_err()
+        );
+        assert!(compile(
+            r#"<world id="w" title="W">
+                 <model name="ouro"><use model="ouro" at="0 0 0"/></model>
+                 <use model="ouro" at="0 0 0"/>
+               </world>"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn ring_places_n_facing_the_centre_and_row_interpolates() {
+        let m = compile(
+            r#"<world id="w" title="W">
+                 <ring n="4" r="10">
+                   <quad id="board" at="0 1.5 0" scale="2 1 1"/>
+                 </ring>
+                 <row n="3" from="-4 0 5" to="4 0 5">
+                   <cube id="post" at="0 1 0" scale="0.2 2 0.2"/>
+                 </row>
+               </world>"#,
+        )
+        .unwrap();
+        let boards: Vec<_> = m.placements.iter().filter(|p| p.name == "board").collect();
+        assert_eq!(boards.len(), 4);
+        for b in &boards {
+            let r = (b.position[0].powi(2) + b.position[2].powi(2)).sqrt();
+            assert!((r - 10.0).abs() < 1e-3, "on the circle: {:?}", b.position);
+            // Facing in: the quad's +Z normal (rotated) points at the centre.
+            let n = quat_rotate(b.rotation, [0.0, 0.0, 1.0]);
+            let toward = [-b.position[0] / r, 0.0, -b.position[2] / r];
+            let dot = n[0] * toward[0] + n[2] * toward[2];
+            assert!(
+                dot > 0.999,
+                "board faces centre (dot {dot}) at {:?}",
+                b.position
+            );
+        }
+        let posts: Vec<_> = m.placements.iter().filter(|p| p.name == "post").collect();
+        assert_eq!(posts.len(), 3);
+        let xs: Vec<f32> = posts.iter().map(|p| p.position[0]).collect();
+        assert!(
+            xs.contains(&-4.0) && xs.contains(&0.0) && xs.contains(&4.0),
+            "{xs:?}"
+        );
+    }
+
+    #[test]
+    fn lamp_is_geometry_plus_light_in_one_tag() {
+        let m = compile(r#"<world id="w" title="W"><lamp at="3 0 -2" h="2.0"/></world>"#).unwrap();
+        let head = m
+            .placements
+            .iter()
+            .find(|p| p.kind.as_deref() == Some("lamp-head"))
+            .unwrap();
+        let l = head.light.as_ref().expect("the lamp lights");
+        assert!(l.intensity > 0.0);
+        assert!(
+            head.position[1] > 2.0,
+            "head atop the post: {:?}",
+            head.position
+        );
+        assert!(m
+            .placements
+            .iter()
+            .any(|p| p.kind.as_deref() == Some("lamp-post")));
+    }
+
+    #[test]
+    fn presence_attr_is_the_whole_setup() {
+        // The default: people off.
+        let m = compile(r#"<world id="w" title="W"></world>"#).unwrap();
+        assert!(m.presence.is_none());
+        let m = compile(r#"<world id="w" title="W" presence="none"></world>"#).unwrap();
+        assert!(m.presence.is_none());
+        // One word: p2p.
+        let m = compile(r#"<world id="w" title="W" presence="p2p"></world>"#).unwrap();
+        let p = m.presence.unwrap();
+        assert_eq!(p.mode.as_deref(), Some("p2p"));
+        assert!(p.relays.is_empty());
+        // One address (plus a fallback): hosted.
+        let m = compile(
+            r#"<world id="w" title="W" presence="wss://a.example/thread/w, wss://b.example/thread/w"></world>"#,
+        )
+        .unwrap();
+        let p = m.presence.unwrap();
+        assert_eq!(p.mode.as_deref(), Some("relay"));
+        assert_eq!(p.relays.len(), 2);
+        // A typo is a compile error, never a silently-solo world.
+        assert!(compile(r#"<world id="w" title="W" presence="p2"></world>"#).is_err());
+    }
+
+    #[test]
+    fn compiles_a_small_world() {
+        let src = r##"
+            <world id="grove" title="The Grove" sky="0.1 0.1 0.2 / 0.5 0.3 0.2">
+              <cube class="harvestable" at="3 0 -2" scale="1 3 1"/>
+              <cube at="0 0 -5">
+                <sphere at="0 1 0"/>
+              </cube>
+              <portal to="thread://market" at="0 0 -8" label="Market"/>
+            </world>
+            <style>
+              .harvestable { interaction: "Chop" }
+            </style>
+        "##;
+        let m = compile(src).expect("compiles");
+        assert_eq!(m.world.id, "grove");
+        assert_eq!(m.world.title, "The Grove");
+        assert!(m.environment.sky.is_some());
+        // Two top-level cubes; the sphere is nested under the second cube.
+        assert_eq!(m.placements.len(), 2);
+        let nested = &m.placements[1];
+        assert_eq!(nested.children.len(), 1);
+        assert_eq!(nested.children[0].kind.as_deref(), Some("sphere"));
+        // The harvestable cube got its class; the cascade attaches the interaction.
+        let harvest = m
+            .placements
+            .iter()
+            .find(|p| p.class.iter().any(|c| c == "harvestable"))
+            .unwrap();
+        assert_eq!(m.computed_interaction(harvest).unwrap().label, "Chop");
+        // One portal, prefabs synthesized for the used builtins (cube + sphere).
+        assert_eq!(m.portals.len(), 1);
+        assert_eq!(m.prefabs.len(), 2);
+        // The whole thing is a conformant manifest.
+        assert!(m.validate().is_ok());
+    }
+
+    #[test]
+    fn self_closing_and_valued_attrs_parse() {
+        let m = compile(r#"<world id="w" title="W"><cube at="0 0 0"/></world>"#).unwrap();
+        assert_eq!(m.placements.len(), 1);
+        assert_eq!(m.placements[0].position, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn missing_world_is_an_error() {
+        assert!(compile(r#"<cube at="0 0 0"/>"#).is_err());
+    }
+
+    #[test]
+    fn cascade_mesh_synthesizes_prefab_and_asset() {
+        // `tree { mesh: "…" }` gives an arbitrary <tree> tag its glTF — the
+        // `tree { mesh: tree.glb }` vision. cube falls back to its builtin.
+        let m = compile(
+            r#"
+            <world id="w" title="W">
+              <tree at="0 0 0"/>
+              <tree at="5 0 0"/>
+              <cube at="1 0 0"/>
+            </world>
+            <style>
+              tree { mesh: "trees/oak.glb" }
+            </style>
+        "#,
+        )
+        .unwrap();
+        // One prefab for tree (asset) + one for cube (builtin), deduped across the
+        // two trees; one assets[] entry for the glTF url.
+        assert_eq!(m.prefabs.len(), 2);
+        assert_eq!(m.assets.len(), 1);
+        assert_eq!(m.assets[0].uri, "trees/oak.glb");
+        let tree = m
+            .placements
+            .iter()
+            .find(|p| p.kind.as_deref() == Some("tree"))
+            .unwrap();
+        let prefab = m.prefabs.iter().find(|p| p.id == tree.prefab).unwrap();
+        assert_eq!(prefab.mesh.asset.as_deref(), Some("mesh-0"));
+        assert!(prefab.mesh.builtin.is_none());
+    }
+
+    #[test]
+    fn unknown_tag_without_a_mesh_rule_errors() {
+        let err = compile(r#"<world id="w" title="W"><dragon at="0 0 0"/></world>"#).unwrap_err();
+        assert!(err.contains("no mesh for <dragon>"), "got: {err}");
+    }
+
+    #[test]
+    fn cascade_color_makes_a_distinct_material() {
+        let m = compile(
+            r#"
+            <world id="w" title="W">
+              <cube class="gold" at="0 0 0"/>
+              <cube at="1 0 0"/>
+            </world>
+            <style>
+              .gold { color: yellow; metallic: 1 }
+            </style>
+        "#,
+        )
+        .unwrap();
+        // Same mesh (cube), but the gold one has a material → two distinct prefabs.
+        assert_eq!(m.prefabs.len(), 2);
+        let gold = m
+            .placements
+            .iter()
+            .find(|p| p.class.iter().any(|c| c == "gold"))
+            .unwrap();
+        let mat = m
+            .prefabs
+            .iter()
+            .find(|p| p.id == gold.prefab)
+            .unwrap()
+            .material
+            .as_ref()
+            .expect("gold cube has a material");
+        assert_eq!(mat.base_color, [0.9, 0.85, 0.2, 1.0]); // named "yellow"
+        assert_eq!(mat.metallic, 1.0);
+        // The plain cube shares the mesh but has no material block.
+        let plain = m.placements.iter().find(|p| p.class.is_empty()).unwrap();
+        assert!(m
+            .prefabs
+            .iter()
+            .find(|p| p.id == plain.prefab)
+            .unwrap()
+            .material
+            .is_none());
+    }
+
+    #[test]
+    fn spawn_element_and_default_spawn() {
+        // An authored <spawn> lands verbatim (yaw degrees → radians)…
+        let m = compile(
+            r#"<world id="w" title="W"><spawn at="0 0 8" name="gate" yaw="180"/><cube/></world>"#,
+        )
+        .unwrap();
+        assert_eq!(m.spawns.len(), 1);
+        assert_eq!(m.spawns[0].name, "gate");
+        assert_eq!(m.spawns[0].position, [0.0, 0.0, 8.0]);
+        assert!((m.spawns[0].yaw - std::f32::consts::PI).abs() < 1e-5);
+        // …and a world with none still gets a default arrival point.
+        let d = compile(r#"<world id="w" title="W"><cube/></world>"#).unwrap();
+        assert_eq!(d.spawns.len(), 1);
+        assert_eq!(d.spawns[0].name, "entry");
+    }
+
+    #[test]
+    fn rot_attr_becomes_a_quaternion() {
+        let m = compile(r#"<world id="w" title="W"><cube rot="0 90 0"/></world>"#).unwrap();
+        let q = m.placements[0].rotation;
+        let s45 = (std::f32::consts::FRAC_PI_4).sin();
+        assert!(
+            (q[1] - s45).abs() < 1e-5 && (q[3] - s45).abs() < 1e-5,
+            "got {q:?}"
+        );
+        assert!(q[0].abs() < 1e-6 && q[2].abs() < 1e-6);
+        // Unit length.
+        let len: f32 = q.iter().map(|c| c * c).sum::<f32>().sqrt();
+        assert!((len - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn codex_url_and_data_attrs_flow_to_the_placement() {
+        let m = compile(
+            r#"<world id="w" title="W">
+                 <cube codex="the-thread" url="https://example.com"
+                       data-price="250" data-item="20100001" data-featured="true" data-note="hi"/>
+               </world>"#,
+        )
+        .unwrap();
+        let p = &m.placements[0];
+        assert_eq!(p.codex.as_deref(), Some("the-thread"));
+        assert_eq!(p.data["url"], "https://example.com");
+        assert_eq!(p.data["price"], 250);
+        assert_eq!(p.data["item"], 20100001);
+        assert_eq!(p.data["featured"], true);
+        assert_eq!(p.data["note"], "hi");
+    }
+
+    #[test]
+    fn world_rules_year_and_description_parse() {
+        let m = compile(
+            r#"<world id="w" title="W" description="A test" year="-2400" rules="survival, gathering"><cube/></world>"#,
+        )
+        .unwrap();
+        assert_eq!(m.world.description, "A test");
+        assert_eq!(m.environment.year, Some(-2400));
+        assert!(m.environment.rules.survival);
+        assert!(m.environment.rules.gathering);
+        assert!(!m.environment.rules.combat);
+        // A typo'd rule is an error, not a silent no-op.
+        assert!(compile(r#"<world id="w" title="W" rules="surival"><cube/></world>"#).is_err());
+    }
+
+    #[test]
+    fn interaction_longhands_build_full_effects() {
+        let m = compile(
+            r#"
+            <world id="w" title="W"><tree class="harvestable"/></world>
+            <style>
+              tree { mesh: "oak.glb" }
+              .harvestable {
+                interaction: "Chop";
+                interaction-hits: 3;
+                interaction-gives: 20100001 3;
+                interaction-message: "You chopped the old oak.";
+                interaction-despawns: true;
+              }
+            </style>
+        "#,
+        )
+        .unwrap();
+        let i = m.computed_interaction(&m.placements[0]).expect("cascades");
+        assert_eq!(i.label, "Chop");
+        assert_eq!(i.hits, 3);
+        assert_eq!(
+            i.effects,
+            vec![
+                InteractionEffect::GiveItem {
+                    item: StructuredId(20100001),
+                    count: 3
+                },
+                InteractionEffect::Message("You chopped the old oak.".into()),
+                InteractionEffect::Despawn,
+            ]
+        );
+        // Longhands without a verb are caught at compile time.
+        let err = compile(
+            r#"<world id="w" title="W"><cube/></world><style>cube { interaction-hits: 2 }</style>"#,
+        )
+        .unwrap_err();
+        assert!(err.contains("no `interaction:` verb"), "got: {err}");
+    }
+
+    #[test]
+    fn sky_presets_and_explicit_sun_parse() {
+        // A named preset gives a full atmosphere, sun included.
+        let m = compile(r#"<world id="w" title="W" sky="dusk"><cube/></world>"#).unwrap();
+        let sky = m.environment.sky.expect("preset resolves");
+        assert!(sky.sun_dir.is_some(), "presets set a sun");
+        // Explicit gradients still work, now with an optional sun segment.
+        let m = compile(
+            r#"<world id="w" title="W" sky="0.1 0.1 0.2 / 0.5 0.3 0.2 / 0.7 0.2 0.3"><cube/></world>"#,
+        )
+        .unwrap();
+        let sky = m.environment.sky.unwrap();
+        assert_eq!(sky.zenith, [0.1, 0.1, 0.2]);
+        assert_eq!(sky.sun_dir, Some([0.7, 0.2, 0.3]));
+        // Two-segment form keeps its old meaning (no sun declared).
+        let m =
+            compile(r#"<world id="w" title="W" sky="0.1 0.1 0.2 / 0.5 0.3 0.2"><cube/></world>"#)
+                .unwrap();
+        assert_eq!(m.environment.sky.unwrap().sun_dir, None);
+    }
+
+    #[test]
+    fn room_compiles_to_floor_walls_columns_with_gates() {
+        let m = compile(
+            r#"<world id="w" title="W">
+                 <room at="0 0 0" r="10" h="3" columns="12" gates="180 0" gate-width="15">
+                   <cube id="exhibit" at="0 1 0"/>
+                 </room>
+               </world>"#,
+        )
+        .unwrap();
+        let walls = m
+            .placements
+            .iter()
+            .filter(|p| p.kind.as_deref() == Some("room-wall"))
+            .count();
+        let cols = m
+            .placements
+            .iter()
+            .filter(|p| p.kind.as_deref() == Some("room-column"))
+            .count();
+        // 12 segments minus one gate at 180 and one at 0 (15° half-width covers
+        // the two segments straddling each gate azimuth = 12 − 4).
+        assert_eq!(cols, 12);
+        assert!(walls < 12 && walls >= 8, "gates opened: {walls} walls");
+        assert_eq!(
+            m.placements
+                .iter()
+                .filter(|p| p.kind.as_deref() == Some("room-floor"))
+                .count(),
+            1
+        );
+        // The child rode along in the room's frame (translated by its centre).
+        let ex = m.placements.iter().find(|p| p.name == "exhibit").unwrap();
+        assert_eq!(ex.position, [0.0, 1.0, 0.0]);
+        assert!(m.validate().is_ok());
+    }
+
+    #[test]
+    fn room_children_translate_with_the_room() {
+        let m = compile(
+            r#"<world id="w" title="W">
+                 <room at="10 0 -20" r="8">
+                   <cube id="pedestal" at="0 0.5 0"/>
+                   <portal to="thread://elsewhere" at="0 1.4 -6" label="On"/>
+                 </room>
+               </world>"#,
+        )
+        .unwrap();
+        let p = m.placements.iter().find(|p| p.name == "pedestal").unwrap();
+        assert_eq!(p.position, [10.0, 0.5, -20.0]);
+        assert_eq!(m.portals[0].position, [10.0, 1.4, -26.0]);
+    }
+
+    #[test]
+    fn wall_element_spans_two_points() {
+        let m = compile(r#"<world id="w" title="W"><wall from="-5 0" to="5 0" h="2.5"/></world>"#)
+            .unwrap();
+        let w = m
+            .placements
+            .iter()
+            .find(|p| p.kind.as_deref() == Some("wall"))
+            .unwrap();
+        assert_eq!(w.position, [0.0, 1.25, 0.0]);
+        assert!((w.scale[0] - 10.0).abs() < 1e-4, "length {:?}", w.scale);
+        assert_eq!(w.scale[1], 2.5);
+    }
+
+    #[test]
+    fn text_attrs_carry_inline_hyperlinks() {
+        let m = compile(
+            r#"<world id="w" title="W">
+                 <quad at="0 1 0" text="He founded [[thread://wiki.pixygon.io/wiki/kyuss|Kyuss]] and later [[thread://wiki.pixygon.io/wiki/qotsa]]."/>
+               </world>"#,
+        )
+        .unwrap();
+        let t = m.placements[0].text.as_ref().unwrap();
+        assert_eq!(
+            t.content,
+            "He founded Kyuss and later thread://wiki.pixygon.io/wiki/qotsa."
+        );
+        assert_eq!(t.links.len(), 2);
+        assert_eq!(t.links[0].text, "Kyuss");
+        assert_eq!(t.links[0].to, "thread://wiki.pixygon.io/wiki/kyuss");
+        assert_eq!(t.links[1].to, "thread://wiki.pixygon.io/wiki/qotsa");
+    }
+
+    #[test]
+    fn weft_use_binds_a_package_export() {
+        let m = compile(
+            r#"<world id="w" title="W">
+                 <cube id="clock" weft-use="weft-clock.weftpack.json#clock" weft-on="tick"/>
+               </world>"#,
+        )
+        .unwrap();
+        let b = &m.behaviors[0];
+        assert!(b.weft.is_none());
+        assert_eq!(b.weft_export.as_deref(), Some("clock"));
+        assert_eq!(b.on, vec!["tick".to_string()]);
+        let aid = b.weft_pack.as_ref().unwrap();
+        let asset = m.assets.iter().find(|a| &a.id == aid).unwrap();
+        assert_eq!(asset.uri, "weft-clock.weftpack.json");
+        assert_eq!(m.placements[0].behavior.as_deref(), Some(b.id.as_str()));
+    }
+
+    #[test]
+    fn light_attr_and_style_become_emitters() {
+        let m = compile(
+            r#"
+            <world id="w" title="W">
+              <sphere id="lamp" at="0 2 0" light="1 0.9 0.6 2 12"/>
+              <sphere class="stage" at="3 2 0"/>
+              <cube at="1 0 0"/>
+            </world>
+            <style>.stage { light: 0.5 0.85 1 }</style>
+        "#,
+        )
+        .unwrap();
+        let lamp = m.placements.iter().find(|p| p.name == "lamp").unwrap();
+        let e = lamp.light.as_ref().expect("attr light");
+        assert_eq!(e.color, [1.0, 0.9, 0.6]);
+        assert_eq!(e.intensity, 2.0);
+        assert_eq!(e.range, 12.0);
+        let stage = m
+            .placements
+            .iter()
+            .find(|p| p.class.iter().any(|c| c == "stage"))
+            .unwrap();
+        assert_eq!(stage.light.as_ref().unwrap().color, [0.5, 0.85, 1.0]);
+        assert!(m
+            .placements
+            .iter()
+            .find(|p| p.kind.as_deref() == Some("cube"))
+            .unwrap()
+            .light
+            .is_none());
+    }
+
+    #[test]
+    fn emissive_cascades_into_the_material() {
+        let m = compile(
+            r#"
+            <world id="w" title="W"><cube class="lamp"/><cube/></world>
+            <style>.lamp { color: 1 0.9 0.6; emissive: true }</style>
+        "#,
+        )
+        .unwrap();
+        let lamp = m
+            .placements
+            .iter()
+            .find(|p| p.class.iter().any(|c| c == "lamp"))
+            .unwrap();
+        let mat = m
+            .prefabs
+            .iter()
+            .find(|p| p.id == lamp.prefab)
+            .unwrap()
+            .material
+            .as_ref()
+            .unwrap();
+        assert_eq!(mat.emissive, 1.0);
+        // Emissive alone distinguishes the prefab from the plain cube.
+        assert_eq!(m.prefabs.len(), 2);
     }
 }

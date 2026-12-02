@@ -342,3 +342,120 @@ fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
     let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markup;
+
+    fn world(src: &str) -> WorldManifest {
+        markup::compile(src).unwrap()
+    }
+
+    #[test]
+    fn a_clean_world_lints_clean() {
+        let m = world(
+            r#"<world id="w" title="W" sky="dusk">
+                 <spawn at="0 0 8"/>
+                 <plane at="0 0 0" scale="30 1 30"/>
+                 <cube at="3 0.5 0" scale="1 1 1"/>
+                 <portal at="0 1.4 -6" to="thread://pixygon.io" label="Out"/>
+               </world>"#,
+        );
+        let findings = lint(&m);
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn floating_buried_and_walkin_are_caught() {
+        let m = world(
+            r#"<world id="w" title="W" sky="dusk">
+                 <spawn at="0 0 -5"/>
+                 <plane at="0 0 0" scale="30 1 30"/>
+                 <cube id="hover" at="5 4 5" scale="1 1 1"/>
+                 <cube id="tomb" at="0 1 -5" scale="4 4 4"/>
+                 <portal id="door" at="0 1.4 -6" to="thread://pixygon.io" label="Out"/>
+               </world>"#,
+        );
+        let f = lint(&m);
+        let rules: Vec<&str> = f.iter().map(|x| x.rule).collect();
+        assert!(rules.contains(&"L1"), "hovering cube: {f:?}");
+        assert!(rules.contains(&"L2"), "buried spawn: {f:?}");
+        assert!(rules.contains(&"L3"), "walk-in veil: {f:?}");
+    }
+
+    #[test]
+    fn supported_stacks_do_not_flag() {
+        let m = world(
+            r#"<world id="w" title="W" sky="dusk">
+                 <spawn at="0 0 8"/>
+                 <plane at="0 0 0" scale="30 1 30"/>
+                 <cube id="plinth" at="0 0.5 0" scale="1 1 1"/>
+                 <cube id="statue" at="0 1.5 0" scale="0.8 1 0.8"/>
+               </world>"#,
+        );
+        let f: Vec<_> = lint(&m).into_iter().filter(|x| x.rule == "L1").collect();
+        assert!(f.is_empty(), "stacked statue is supported: {f:?}");
+    }
+
+    #[test]
+    fn overflow_darkness_scale_and_twins_are_caught() {
+        let mut m = world(
+            r#"<world id="w" title="W">
+                 <spawn at="0 0 8"/>
+                 <plane at="0 0 0" scale="30 1 30"/>
+                 <cube at="4 0.5 4"/>
+                 <cube at="4 0.5 4"/>
+                 <cube id="mega" at="9 0.5 0" scale="900 1 1"/>
+               </world>"#,
+        );
+        m.placements[0].text = Some(crate::TextPanel {
+            content: (0..40)
+                .map(|i| format!("line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            size: 0.05,
+            color: [0.0; 3],
+            background: [1.0; 3],
+            links: vec![],
+        });
+        let f = lint(&m);
+        let rules: Vec<&str> = f.iter().map(|x| x.rule).collect();
+        assert!(rules.contains(&"L4"), "overflowing text: {f:?}");
+        assert!(rules.contains(&"L5"), "dark world: {f:?}");
+        assert!(rules.contains(&"L6"), "typo scale: {f:?}");
+        assert!(rules.contains(&"L8"), "twins: {f:?}");
+    }
+
+    /// L9. The world stays valid either way — this fires so the author finds
+    /// out which of the two lines they got wrong.
+    #[test]
+    fn a_presence_claim_the_addresses_cannot_keep_is_reported() {
+        let world = |presence: &str| -> WorldManifest {
+            serde_json::from_str(&format!(
+                r#"{{ "thread": "thread/0.1", "world": {{ "id": "w", "title": "W" }},
+                      "spawns": [{{ "name": "e", "position": [0,0,0] }}],
+                      "placements": [{{ "prefab": 60930001, "position": [0,0,0], "scale": [1,1,1],
+                                        "light": {{ "color": [1,1,1], "intensity": 1, "range": 8 }} }}],
+                      "presence": {presence} }}"#
+            ))
+            .expect("manifest")
+        };
+        let claims_a_relay_it_hasnt_got = lint(&world(r#"{ "mode": "relay" }"#));
+        assert!(
+            claims_a_relay_it_hasnt_got.iter().any(|f| f.rule == "L9"),
+            "{claims_a_relay_it_hasnt_got:?}"
+        );
+        assert!(lint(&world(r#"{ "mode": "solo" }"#))
+            .iter()
+            .all(|f| f.rule != "L9"));
+        assert!(
+            lint(&world(r#"{ "mode": "relay", "relays": ["wss://a"] }"#))
+                .iter()
+                .all(|f| f.rule != "L9")
+        );
+        assert!(lint(&world(r#"{ "relays": ["wss://a"] }"#))
+            .iter()
+            .all(|f| f.rule != "L9"));
+    }
+}

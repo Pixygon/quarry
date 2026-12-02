@@ -4,24 +4,38 @@ All notable changes to **Quarry**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.12.0] — 2026-12-02
+## [0.13.0] — 2026-12-02
 
-_Quarry adds a Terra landscape-diorama door, automated model diagnostics, and fork-and-tweak parametric editing._
+_Material previews get a major visual upgrade with physically-based lighting, new finishes like clearcoat and sheen, and six new presets._
 
 ### Added
-- Added a new Terra door to the Make room for building landscape dioramas: coupled uplift and stream-power river incision, competent alpine cliffs, sedimentary cross-section skirt walls, and glass water — complete with LOD0/1/2 meshes and a measured 'summit' socket for stacking other models on top.
-- Added automated Diagnostics to every entry's Ledger: a quality score, grounding and centre-of-mass stability checks, floating-island detection, and actionable warnings and suggestions — plus a new 4-panel orthographic + CoM + socket diagnostic proof sheet (.diag.png) you can view alongside the turntable.
-- Added 'Fork & tweak' on the Ledger, which reopens any shelved design in its original studio door with live parametric sliders so you can derive a variant without starting from scratch. Forked entries now record which design they came from (variant_of) and it's visible in the Ledger's provenance.
-- The viewing table now has an Inspect mode showing the diagnostic proof sheet alongside the model, and live 3D cyan Sockets gizmos, making it much easier to see grounding, balance, and attachment points at a glance.
-- Chisel's carving door now supports raw/parametric JSON models with live sliders for $param values, more PBR material presets and physical finishes, moss/grime/weathering controls, and raycast sockets on all six faces (top, bottom, front, back, left, right), plus a new fluted_column library shape.
-- Grove's growing door now offers botanical leaf silhouette choices (ovate, lanceolate, serrated, lobed, compound, needle, frond, scale) and azimuthal buttress roots for more varied, realistic trees.
-
-### Changed
-- The Shelf now shows a fourth supplier chip, Terra, alongside Chisel, Grove and Avatar, and model pages/APIs expose the new .diag.png diagnostic sheet alongside the existing .glb/.json/.png artifacts.
+- Materials now support clearcoat (for glazed porcelain, lacquer, and polished stone) and sheen (for velvet, cloth, and leather), adding realistic grazing-angle highlights to previews.
+- Added six new material presets: verdigris, sandstone, celadon, velvet, obsidian, and mossy ashlar.
 
 ### Improved
-- Grove wind is now driven by richer 4-channel hierarchical animation data (trunk & limb sway plus leaf flutter & phase) when a model provides it, falling back cleanly to the old rigidity toggle otherwise.
-- The model search API gained new filters — supplier, socket, max_tris, variant_of, and min_quality — so layout engines and agents can find models by attachment points, triangle budget, lineage, or measured quality, not just dimensions and style.
+- Rendered previews now use a physically-based studio lighting setup with HDR environment reflections, ACES tone mapping, and sRGB-correct color blending, giving a much more realistic, polished look to glass, metal, ceramic, and other materials.
+- Added a soft ground contact shadow beneath rendered objects, helping them feel grounded in the scene instead of floating.
+- Reworked marble, wood, and stone-vein texture generation for more natural, higher-contrast grain, rings, and veining patterns, plus sharper, more consistent surface bump detail across texture resolutions.
+- Transparent materials like glass and water now render with more accurate light absorption and reflection, giving a richer, more realistic translucent appearance.
+
+Codex impact: proj-quarry, sys-chisel
+
+## [0.12.0] — 2026-12-02
+
+### Added
+- Added a new Terra door to the Make room for building landscape dioramas: coupled uplift and stream-power river incision, competent alpine cliffs, sedimentary cross-section skirt walls, and glass water — complete with LOD0/1/2 meshes and a measured 'summit' socket for stacking other models on top. _(b800b1b)_
+- Added automated Diagnostics to every entry's Ledger: a quality score, grounding and centre-of-mass stability checks, floating-island detection, and actionable warnings and suggestions — plus a new 4-panel orthographic + CoM + socket diagnostic proof sheet (.diag.png) you can view alongside the turntable. _(b800b1b)_
+- Added 'Fork & tweak' on the Ledger, which reopens any shelved design in its original studio door with live parametric sliders so you can derive a variant without starting from scratch. Forked entries now record which design they came from (variant_of) and it's visible in the Ledger's provenance. _(b800b1b)_
+- The viewing table now has an Inspect mode showing the diagnostic proof sheet alongside the model, and live 3D cyan Sockets gizmos, making it much easier to see grounding, balance, and attachment points at a glance. _(b800b1b)_
+- Chisel's carving door now supports raw/parametric JSON models with live sliders for $param values, more PBR material presets and physical finishes, moss/grime/weathering controls, and raycast sockets on all six faces (top, bottom, front, back, left, right), plus a new fluted_column library shape. _(b800b1b)_
+- Grove's growing door now offers botanical leaf silhouette choices (ovate, lanceolate, serrated, lobed, compound, needle, frond, scale) and azimuthal buttress roots for more varied, realistic trees. _(b800b1b)_
+
+### Changed
+- The Shelf now shows a fourth supplier chip, Terra, alongside Chisel, Grove and Avatar, and model pages/APIs expose the new .diag.png diagnostic sheet alongside the existing .glb/.json/.png artifacts. _(b800b1b)_
+
+### Improved
+- Grove wind is now driven by richer 4-channel hierarchical animation data (trunk & limb sway plus leaf flutter & phase) when a model provides it, falling back cleanly to the old rigidity toggle otherwise. _(b800b1b)_
+- The model search API gained new filters — supplier, socket, max_tris, variant_of, and min_quality — so layout engines and agents can find models by attachment points, triangle budget, lineage, or measured quality, not just dimensions and style. _(b800b1b)_
 
 Codex impact: proj-quarry, sys-chisel, sys-grove, sys-terra
 

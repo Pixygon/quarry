@@ -4,9 +4,16 @@ All notable changes to **Quarry**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.13.1] — 2026-12-02
+## [0.14.0] — 2026-12-03
 
-_Materials look more natural, previews gain richer lighting, and textures wrap more cleanly on curved shapes_
+_Internal release, no user-visible changes._
+
+### Added
+- The manifest format now defines two new interaction effects: one to toggle a placement's light and glow, and one to patch a placement's live state (such as rotation, position, tint, glow or text) without writing WASM. This change covers the format definition only.
+
+Codex impact: none
+
+## [0.13.1] — 2026-12-02
 
 ### Changed
 - Wood, veined, layered stone, woven fabric and brushed metal textures have been reworked for finer, more natural detail, so existing models using them will look different.

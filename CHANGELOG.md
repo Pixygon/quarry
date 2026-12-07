@@ -4,9 +4,21 @@ All notable changes to **Quarry**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.14.0] — 2026-12-03
+## [0.15.0] — 2026-12-07
 
-_Internal release, no user-visible changes._
+_Terrain can now stream without edges, with new procedural rocks, ferns and curved grass blades_
+
+### Added
+- Terrain can now be generated as an endless landscape: request any tile, in any order, and neighbouring tiles join up. A coarser far view shows distant valleys, ridges and shores, and optional provinces let one world hold lowlands, foothills and mountain ranges.
+- Procedural loose stones, including boulders, blocks, slabs and pebbles, with broken faces and a flat underside that sits on the ground. The same seed and settings always produce the same stone.
+- Ferns join the default plant species, growing in clumps with a preference for damp, shaded woodland ground.
+
+### Improved
+- Grass-style blades now curve smoothly from root to tip with a slight twist and softer, rounded lighting. They are now single-sided, so custom renderers need to draw them without back-face culling. **(BREAKING)**
+
+Codex impact: none
+
+## [0.14.0] — 2026-12-03
 
 ### Added
 - The manifest format now defines two new interaction effects: one to toggle a placement's light and glow, and one to patch a placement's live state (such as rotation, position, tint, glow or text) without writing WASM. This change covers the format definition only.

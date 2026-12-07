@@ -4,9 +4,16 @@ All notable changes to **Quarry**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.15.0] — 2026-12-07
+## [0.15.1] — 2026-12-07
 
-_Terrain can now stream without edges, with new procedural rocks, ferns and curved grass blades_
+_Internal release, no user-visible changes._
+
+### Internal
+- Internal maintenance, no user-visible changes.
+
+Codex impact: none
+
+## [0.15.0] — 2026-12-07
 
 ### Added
 - Terrain can now be generated as an endless landscape: request any tile, in any order, and neighbouring tiles join up. A coarser far view shows distant valleys, ridges and shores, and optional provinces let one world hold lowlands, foothills and mountain ranges.

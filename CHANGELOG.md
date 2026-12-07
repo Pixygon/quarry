@@ -4,9 +4,16 @@ All notable changes to **Quarry**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.15.1] — 2026-12-07
+## [0.16.0] — 2026-12-07
 
-_Internal release, no user-visible changes._
+_Trees can now grow into conical, spruce-like shapes_
+
+### Added
+- Tree species have a new "spire" setting that makes side branches shorter the higher they sprout, for the cone shape of a spruce or fir. It is off by default.
+
+Codex impact: none
+
+## [0.15.1] — 2026-12-07
 
 ### Internal
 - Internal maintenance, no user-visible changes.

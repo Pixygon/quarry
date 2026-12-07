@@ -4,9 +4,16 @@ All notable changes to **Quarry**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.17.0] — 2026-12-07
+## [0.18.0] — 2026-12-07
 
-_Terrain can now estimate land height cheaply for distant horizons_
+_Terrain can now be built on supplied ground heights, such as a real place's measured elevation_
+
+### Added
+- The terrain engine can now build a world on ground heights you supply, such as a real place's measured elevation, instead of generating the land from a recipe. Distant terrain keeps the supplied shape and nearby terrain is only lightly roughened, while drainage, climate, soil and ground cover are still worked out from it.
+
+Codex impact: none
+
+## [0.17.0] — 2026-12-07
 
 ### Added
 - The terrain engine can now give the approximate height of land at any point without simulating water erosion, making it cheap enough to draw horizons tens of kilometres away. These heights are a little higher and smoother than the eroded terrain.

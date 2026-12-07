@@ -4,9 +4,16 @@ All notable changes to **Quarry**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.16.0] — 2026-12-07
+## [0.17.0] — 2026-12-07
 
-_Trees can now grow into conical, spruce-like shapes_
+_Terrain can now estimate land height cheaply for distant horizons_
+
+### Added
+- The terrain engine can now give the approximate height of land at any point without simulating water erosion, making it cheap enough to draw horizons tens of kilometres away. These heights are a little higher and smoother than the eroded terrain.
+
+Codex impact: none
+
+## [0.16.0] — 2026-12-07
 
 ### Added
 - Tree species have a new "spire" setting that makes side branches shorter the higher they sprout, for the cone shape of a spruce or fir. It is off by default.

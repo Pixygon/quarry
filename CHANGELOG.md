@@ -4,9 +4,19 @@ All notable changes to **Quarry**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.18.0] — 2026-12-07
+## [0.19.0] — 2026-12-16
 
-_Terrain can now be built on supplied ground heights, such as a real place's measured elevation_
+_New architectural shapes: gable roofs, archways, window frames and battlements_
+
+### Added
+- Models can now include pitched gable roofs with adjustable overhanging eaves, using the new `gable` shape.
+- Models can now include stone archways, either round with the new `arch` shape or Gothic-pointed with `pointed_arch`, with adjustable opening width and stone thickness.
+- Models can now include recessed window frames with a configurable grid of panes and an optional projecting sill, using the new `mullion` shape.
+- Models can now include crenellated castle parapets with a chosen number of merlons and stone coping caps, using the new `battlement` shape.
+
+Codex impact: none
+
+## [0.18.0] — 2026-12-07
 
 ### Added
 - The terrain engine can now build a world on ground heights you supply, such as a real place's measured elevation, instead of generating the land from a recipe. Distant terrain keeps the supplied shape and nearby terrain is only lightly roughened, while drainage, climate, soil and ground cover are still worked out from it.

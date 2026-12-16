@@ -1164,6 +1164,8 @@ struct RootButtress {
     phase: f32,
     warp_phase: f32,
     amp_phase: f32,
+    /// How far below `y = 0` the flared root buttresses plunge into sloped terrain (metres).
+    skirt_depth: f32,
 }
 
 impl RootButtress {
@@ -1177,21 +1179,24 @@ impl RootButtress {
         } else {
             3 + (rnd.at(SLOT_ROOT_COUNT) * 5.0).floor().min(4.0) as u32
         };
+        let skirt_depth = (0.45 * (s.height / 6.0).clamp(0.45, 1.45) * (0.35 + 0.65 * maturity)).clamp(0.18, 0.65);
         Some(Self {
             flare: s.flare * (0.40 + 0.60 * maturity),
             lobes: k as f32,
             phase: rnd.at(SLOT_ROOT_PHASE) * std::f32::consts::TAU,
             warp_phase: rnd.at(SLOT_ROOT_WARP) * std::f32::consts::TAU,
             amp_phase: rnd.at(SLOT_ROOT_AMP) * std::f32::consts::TAU,
+            skirt_depth,
         })
     }
 
     /// Returns `(radius_multiplier, flute_ao)` at trunk parameter `t` and azimuth `theta`.
+    /// Negative `t` extends the flared buttresses below `y = 0` so trees seat cleanly into slopes.
     fn eval(&self, t: f32, theta: f32) -> (f32, f32) {
         if t >= 0.18 || self.flare <= 0.0 {
             return (1.0, 1.0);
         }
-        let f = ((0.18 - t) / 0.18).clamp(0.0, 1.0);
+        let f = ((0.18 - t) / 0.18).clamp(0.0, 1.38);
         let warped = self.lobes * theta + self.phase + 0.24 * (theta + self.warp_phase).sin();
         let crest = (0.5 + 0.5 * warped.cos()).clamp(0.0, 1.0);
         let ridge = crest.powf(2.6);
@@ -1199,7 +1204,8 @@ impl RootButtress {
         let flute_swell = 1.0 + self.flare * 0.18 * f * f;
         let lobe_reach = self.flare * (1.30 * f.powf(1.55) + 0.45 * f.powf(3.2)) * ridge * amp;
         let ao_depth = (self.flare / (self.flare + 0.5)).clamp(0.0, 1.0);
-        let ao = 1.0 - 0.24 * (1.0 - ridge) * f.powf(1.2) * ao_depth;
+        let soil_ao = if t < 0.0 { (1.0 + t * 3.2).clamp(0.58, 1.0) } else { 1.0 };
+        let ao = (1.0 - 0.24 * (1.0 - ridge) * f.clamp(0.0, 1.0).powf(1.2) * ao_depth) * soil_ao;
         (flute_swell + lobe_reach, ao)
     }
 }
@@ -1270,7 +1276,17 @@ fn tube(m: &mut MeshData, b: &Branch, sides: u32, uv_scale: f32, buttress: Optio
 
     // Build axial slices, subdividing the trunk buttress zone (`t < 0.20`) and
     // child branch collar zone (`t < 0.12`) so flares curve smoothly.
-    let mut raw: Vec<([f32; 3], f32, f32, f32, f32, f32)> = Vec::with_capacity(n_pts + 4);
+    let mut raw: Vec<([f32; 3], f32, f32, f32, f32, f32)> = Vec::with_capacity(n_pts + 6);
+    if b.level == 0 && !b.stump {
+        if let Some(bt) = buttress {
+            // Extend flared root buttresses below `y = 0` so trees seat naturally into sloped hills
+            // instead of floating on ridges, while keeping the `y = 0` ground-collar ring intact.
+            let p0 = b.pts[0];
+            let r0 = b.radii[0];
+            raw.push(([p0[0], p0[1] - bt.skirt_depth, p0[2]], -0.068, r0, 0.0, 0.0, 0.0));
+            raw.push(([p0[0], p0[1] - bt.skirt_depth * 0.48, p0[2]], -0.032, r0, 0.0, 0.0, 0.0));
+        }
+    }
     for i in 0..n_pts {
         raw.push((b.pts[i], b.t_param[i], b.radii[i], b.sway[i], b.trunk_w[i], b.branch_w[i]));
         if i + 1 < n_pts {
@@ -1304,9 +1320,9 @@ fn tube(m: &mut MeshData, b: &Branch, sides: u32, uv_scale: f32, buttress: Optio
         } else {
             norm(sub(raw[i].0, raw[i - 1].0))
         };
-        if b.level == 0 && i == 0 {
-            // The root ring lies flat on the ground however the trunk leans:
-            // a tree rests on y = 0, and a layout engine files it as `base`.
+        if b.level == 0 && (i == 0 || raw[i].1 <= 0.0) {
+            // The ground collar and submerged root skirt stay level with the horizontal plane
+            // however the trunk leans, so buttresses plunge cleanly into sloped terrain.
             d = [0.0, 1.0, 0.0];
         }
         frame = norm(sub(frame, scale(d, dot(frame, d))));
@@ -2518,5 +2534,45 @@ mod tests {
         assert!(low > high * 2.5, "a spire: {low} m out below, {high} m out above");
         let (low, high) = reach(0.0);
         assert!(low < high * 1.6, "a broadleaf: {low} m out below, {high} m out above");
+    }
+
+    #[test]
+    fn root_buttresses_extend_below_ground_and_canopy_has_painterly_variation() {
+        let oak = Species {
+            name: "sacred-oak".into(),
+            height: 6.0,
+            flare: 0.85,
+            leaves: Some(LeafRecipe { shape: "lobed".into(), ..Default::default() }),
+            ..Default::default()
+        };
+        let g = grown(&oak, 42);
+        let wood = &g.built.parts[0].mesh;
+        let min_y = wood.positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+        assert!(min_y <= -0.40 && min_y >= -0.65, "flared roots should seat ~0.45 m below y=0 (got {min_y:.3})");
+
+        // Submerged root vertices are rigid (alpha = 1.0) and flared wider than upper trunk.
+        let mut sub_max_r = 0.0f32;
+        for (p, c) in wood.positions.iter().zip(&wood.colors) {
+            if p[1] < -0.1 {
+                assert!(c[3] > 0.999, "submerged root must be rigid, got alpha {}", c[3]);
+                sub_max_r = sub_max_r.max(p[0].hypot(p[2]));
+            }
+        }
+        assert!(sub_max_r > oak.trunk_radius * 1.8, "buttress root skirt should flare wide ({sub_max_r:.3})");
+
+        // Canopy leaves carry warm sunlit outer tips vs cooler deeper interior shade.
+        let lm = &g.built.parts[1].mesh;
+        let mut warm_outer = 0usize;
+        let mut cool_inner = 0usize;
+        for c in &lm.colors {
+            let luma = (c[0] + c[1] + c[2]) / 3.0;
+            if luma > 0.90 && c[0] > c[2] {
+                warm_outer += 1;
+            }
+            if luma < 0.72 && c[1] >= c[0] {
+                cool_inner += 1;
+            }
+        }
+        assert!(warm_outer > 0 && cool_inner > 0, "expected both warm sunlit tips ({warm_outer}) and deep cool shade ({cool_inner})");
     }
 }

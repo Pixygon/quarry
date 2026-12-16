@@ -8,7 +8,8 @@
 //! PBR-complete: base color, normal, metallic, roughness, occlusion.
 
 pub use infinite_manifest::model::Finish;
-use infinite_manifest::model::{Model, PartMaterial};
+use infinite_manifest::model::{Model, Node, PartMaterial, ResolvedPart, PRESETS};
+use infinite_manifest::shape::{Group, Lathe, Prim, Shape, DISPLACE_KINDS};
 
 use crate::texture::Baked;
 use crate::{MeshData, MeshOptions, UvMode};
@@ -59,12 +60,137 @@ impl Built {
     }
 }
 
+/// Parse a JSON [`Model`] while preserving Chisel's architectural primitive
+/// extension fields (`overhang` / `eaves`, `span`, `thickness`, `pointed`,
+/// `merlons`, `frame`, `cols`, `rows`, `sill`, `recess`).
+pub fn parse_model_json(value: &serde_json::Value) -> Result<Model, String> {
+    let mut model: Model =
+        serde_json::from_value(value.clone()).map_err(|e| format!("not a Chisel model: {e}"))?;
+    if let Some(raw_nodes) = value.get("nodes").and_then(serde_json::Value::as_array) {
+        for (node, raw) in model.nodes.iter_mut().zip(raw_nodes.iter()) {
+            let Some(obj) = raw.as_object() else { continue };
+            match node.prim.as_str() {
+                "gable" => {
+                    let ov = obj
+                        .get("overhang")
+                        .or_else(|| obj.get("eaves"))
+                        .and_then(serde_json::Value::as_f64);
+                    if let Some(v) = ov {
+                        node.r2 = if v <= 0.0 { -1.0 } else { v as f32 };
+                    }
+                    if let Some(t) = obj.get("thickness").and_then(serde_json::Value::as_f64) {
+                        node.round = (t as f32).max(0.0);
+                    }
+                }
+                "arch" | "pointed_arch" => {
+                    if !obj.contains_key("w") {
+                        node.w = 2.0;
+                    }
+                    if !obj.contains_key("h") {
+                        node.h = 2.6;
+                    }
+                    if !obj.contains_key("d") {
+                        node.d = 0.6;
+                    }
+                    if let Some(s) = obj.get("span").and_then(serde_json::Value::as_f64) {
+                        node.r2 = (s as f32).max(0.0);
+                    }
+                    if let Some(t) = obj.get("thickness").and_then(serde_json::Value::as_f64) {
+                        node.round = (t as f32).max(0.0);
+                    }
+                    if obj
+                        .get("pointed")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false)
+                        || node.prim == "pointed_arch"
+                    {
+                        node.seed |= 1;
+                    }
+                }
+                "mullion" => {
+                    if !obj.contains_key("h") {
+                        node.h = 1.4;
+                    }
+                    if !obj.contains_key("d") {
+                        node.d = 0.22;
+                    }
+                    if let Some(f) = obj.get("frame").and_then(serde_json::Value::as_f64) {
+                        node.round = (f as f32).max(0.0);
+                    }
+                    if let Some(r) = obj.get("recess").and_then(serde_json::Value::as_f64) {
+                        node.r2 = (r as f32).max(0.0);
+                    }
+                    let has_grid = obj.contains_key("cols")
+                        || obj.contains_key("rows")
+                        || obj.contains_key("sill");
+                    if has_grid {
+                        let cols = obj
+                            .get("cols")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(2)
+                            .clamp(1, 12) as u32;
+                        let rows = obj
+                            .get("rows")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(2)
+                            .clamp(1, 12) as u32;
+                        let sill = obj
+                            .get("sill")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(true);
+                        node.seed = cols | (rows << 8) | (u32::from(!sill) << 16);
+                    }
+                }
+                "battlement" => {
+                    if !obj.contains_key("w") {
+                        node.w = 4.0;
+                    }
+                    if !obj.contains_key("h") {
+                        node.h = 1.2;
+                    }
+                    if !obj.contains_key("d") {
+                        node.d = 0.45;
+                    }
+                    if let Some(m) = obj.get("merlons").and_then(serde_json::Value::as_u64) {
+                        node.seed = m.clamp(1, 64) as u32;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(model)
+}
+
+/// Build a model directly from a JSON [`serde_json::Value`], supporting all
+/// standard Chisel primitives plus `gable`, `arch`, `mullion`, and `battlement`.
+pub fn build_json(value: &serde_json::Value) -> Result<Built, String> {
+    let model = parse_model_json(value)?;
+    build(&model)
+}
+
+/// Build a model directly from a JSON string.
+pub fn build_str(json: &str) -> Result<Built, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("invalid JSON: {e}"))?;
+    build_json(&value)
+}
+
 /// Carve + bake a model, including preset synthesis, multi-part contact AO,
-/// and directional `moss` / `grime` vertex shading.
+/// under-eave cavity darkening, ground-contact weathering, and directional
+/// `moss` / `grime` vertex shading.
 pub fn build(model: &Model) -> Result<Built, String> {
-    model.validate()?;
-    let parts: Vec<BuiltPart> = model
-        .resolve()?
+    let resolved = if model
+        .nodes
+        .iter()
+        .any(|n| crate::arch::is_arch_prim(&n.prim))
+    {
+        validate_and_resolve_with_arch(model)?
+    } else {
+        model.validate()?;
+        model.resolve()?
+    };
+    let parts: Vec<BuiltPart> = resolved
         .into_iter()
         .map(|rp| {
             let m: &PartMaterial = &rp.material;
@@ -271,8 +397,36 @@ fn bake_multipart_ao_and_weathering(built: &mut Built) {
 
             let ao = (1.0 - 0.72 * occl).clamp(0.24, 1.0);
             let wear_shade = (1.0 - wear_w * (1.0 - raw_c)).clamp(0.0, 1.0);
-            let base_shade = (wear_shade * ao).clamp(0.0, 1.0);
+            // Under-eave / downward-facing cavity AO: soffits, overhangs, arch intrados,
+            // and undersides naturally receive less sky illumination.
+            let eave_ao = if is_emissive || is_glass {
+                1.0
+            } else {
+                let down = (-n[1]).clamp(0.0, 1.0);
+                (1.0 - 0.20 * wear_w * down).clamp(0.68, 1.0)
+            };
+            let base_shade = (wear_shade * ao * eave_ao).clamp(0.0, 1.0);
             let mut rgb = [base_shade, base_shade, base_shade];
+
+            // Subtle bottom-edge ground-contact weathering near y = 0 so stone
+            // foundations and timber posts seat naturally into terrain.
+            let grounded = bmin[1] >= -0.35 && bmin[1] <= 0.15;
+            if grounded && !is_emissive && !is_glass && wear_w > 0.0 {
+                let model_h = (bmax[1] - bmin[1]).max(0.05);
+                let ground_band = (model_h * 0.18).clamp(0.10, 0.55);
+                let ground_y = bmin[1].max(0.0);
+                let h_above = (p[1] - ground_y).max(0.0);
+                if h_above < ground_band {
+                    let t = (h_above / ground_band).clamp(0.0, 1.0);
+                    let smooth = t * t * (3.0 - 2.0 * t);
+                    let contact = 1.0 - smooth;
+                    let wall_w = (1.0 - n[1].max(0.0) * 0.45).clamp(0.55, 1.0);
+                    let damp = (0.24 * wear_w * contact * wall_w).clamp(0.0, 0.35);
+                    rgb[0] *= 1.0 - damp;
+                    rgb[1] *= 1.0 - damp * 1.03;
+                    rgb[2] *= 1.0 - damp * 1.08;
+                }
+            }
 
             if grime_amt > 0.0 {
                 let cavity = ((1.0 - raw_c).max(0.0) * 2.2 + occl).clamp(0.0, 1.0);
@@ -629,6 +783,242 @@ pub fn export_glb(built: &Built) -> Result<Vec<u8>, String> {
     crate::gltf::write_glb_scene(&meshes, &nodes)
 }
 
+/// Validate and resolve a [`Model`] that contains one or more Chisel architectural
+/// primitives (`gable`, `arch`, `pointed_arch`, `mullion`, `battlement`).
+fn validate_and_resolve_with_arch(model: &Model) -> Result<Vec<ResolvedPart>, String> {
+    if model.nodes.is_empty() {
+        return Err("a model needs at least one carving step".into());
+    }
+    for (i, n) in model.nodes.iter().enumerate() {
+        if !matches!(
+            n.prim.as_str(),
+            "sphere"
+                | "box"
+                | "cube"
+                | "cylinder"
+                | "cyl"
+                | "capsule"
+                | "cone"
+                | "torus"
+                | "ellipsoid"
+                | "lathe"
+        ) && !crate::arch::is_arch_prim(&n.prim)
+        {
+            return Err(format!("step {i}: unknown prim '{}'", n.prim));
+        }
+        if !matches!(
+            n.mode.as_str(),
+            "add" | "union" | "blend" | "cut" | "intersect"
+        ) {
+            return Err(format!("step {i}: unknown mode '{}'", n.mode));
+        }
+        if n.prim == "lathe" && n.profile.len() < 6 {
+            return Err(format!("step {i}: a lathe profile needs 3+ `r y` pairs"));
+        }
+        if !DISPLACE_KINDS.contains(&n.displace.as_str()) {
+            return Err(format!("step {i}: unknown displace '{}'", n.displace));
+        }
+        if !matches!(
+            n.mirror.as_str(),
+            "" | "x" | "y" | "z" | "xz" | "xy" | "yz" | "xyz"
+        ) {
+            return Err(format!("step {i}: unknown mirror '{}'", n.mirror));
+        }
+    }
+    for (i, m) in model.materials.iter().enumerate() {
+        if let Some(t) = &m.texture {
+            t.validate()?;
+        }
+        if !m.finish.preset.is_empty() && !PRESETS.contains(&m.finish.preset.as_str()) {
+            return Err(format!(
+                "material {i}: unknown preset '{}' — one of {PRESETS:?}",
+                m.finish.preset
+            ));
+        }
+    }
+    for (i, s) in model.sockets.iter().enumerate() {
+        if s.name.trim().is_empty() {
+            return Err(format!("socket {i}: name must not be empty"));
+        }
+        if !matches!(
+            s.ray.as_str(),
+            "" | "top" | "bottom" | "front" | "back" | "left" | "right"
+        ) {
+            return Err(format!("socket {i}: unknown ray '{}'", s.ray));
+        }
+    }
+
+    let mut parts: Vec<(u32, Option<Shape>)> = Vec::new();
+    for raw_node in &model.nodes {
+        for n in expand_node_arch(raw_node) {
+            let leaf = node_shape_arch(&n);
+            let slot = match parts.iter_mut().find(|(p, _)| *p == n.part) {
+                Some(s) => s,
+                None => {
+                    parts.push((n.part, None));
+                    parts.last_mut().expect("just pushed")
+                }
+            };
+            slot.1 = Some(match slot.1.take() {
+                None => leaf,
+                Some(acc) => {
+                    let op = match n.mode.as_str() {
+                        "blend" => "blend",
+                        "cut" => "cut",
+                        "intersect" => "intersect",
+                        _ => "union",
+                    };
+                    Shape::Group(Group {
+                        op: op.to_string(),
+                        k: n.k,
+                        at: [0.0; 3],
+                        rot: 0.0,
+                        rx: 0.0,
+                        rz: 0.0,
+                        parts: vec![acc, leaf],
+                    })
+                }
+            });
+        }
+    }
+    let mut out = Vec::new();
+    for (part, shape) in parts {
+        let Some(shape) = shape else { continue };
+        let material = model
+            .materials
+            .get(part as usize)
+            .cloned()
+            .unwrap_or_default();
+        let name = if material.name == "part" && !model.name.is_empty() {
+            if model.materials.len() > 1 {
+                format!("{}-{}", model.name, part)
+            } else {
+                model.name.clone()
+            }
+        } else {
+            material.name.clone()
+        };
+        out.push(ResolvedPart {
+            name,
+            shape,
+            material,
+        });
+    }
+    if out.is_empty() {
+        return Err("no parts resolved".into());
+    }
+    Ok(out)
+}
+
+fn expand_node_arch(base: &Node) -> Vec<Node> {
+    let mut one = base.clone();
+    one.repeat = 0;
+    one.repeat_r = 0.0;
+    one.repeat_step = [0.0; 3];
+    one.mirror.clear();
+
+    let count = base.repeat.min(256);
+    let mut repeated = Vec::new();
+    if count > 1 {
+        let zero_step = base.repeat_step[0] == 0.0
+            && base.repeat_step[1] == 0.0
+            && base.repeat_step[2] == 0.0;
+        let is_radial = base.repeat_r > 0.0 || zero_step;
+        for i in 0..count {
+            let mut c = one.clone();
+            if is_radial {
+                let deg = i as f32 * 360.0 / count as f32;
+                let (s, cs) = deg.to_radians().sin_cos();
+                if base.repeat_r > 0.0 {
+                    c.x = base.x + base.repeat_r * s;
+                    c.z = base.z + base.repeat_r * cs;
+                } else {
+                    c.x = base.x * cs + base.z * s;
+                    c.z = base.z * cs - base.x * s;
+                }
+                c.rot = base.rot + deg;
+            } else {
+                let t = i as f32;
+                c.x = base.x + t * base.repeat_step[0];
+                c.y = base.y + t * base.repeat_step[1];
+                c.z = base.z + t * base.repeat_step[2];
+            }
+            repeated.push(c);
+        }
+    } else {
+        repeated.push(one);
+    }
+
+    let mut out = repeated;
+    for axis in ['x', 'y', 'z'] {
+        if base.mirror.contains(axis) {
+            let cur = std::mem::take(&mut out);
+            for item in cur {
+                let mut m = item.clone();
+                match axis {
+                    'x' => {
+                        m.x = -m.x;
+                        m.rot = -m.rot;
+                        m.rz = -m.rz;
+                    }
+                    'y' => {
+                        m.y = -m.y;
+                        m.rx = -m.rx;
+                        m.rz = -m.rz;
+                    }
+                    'z' => {
+                        m.z = -m.z;
+                        m.rot = -m.rot;
+                        m.rx = -m.rx;
+                    }
+                    _ => {}
+                }
+                let same = m == item;
+                out.push(item);
+                if !same {
+                    out.push(m);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn node_shape_arch(n: &Node) -> Shape {
+    let at = [n.x, n.y, n.z];
+    if n.prim == "lathe" {
+        let pts: Vec<[f32; 2]> = n.profile.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
+        return Shape::Lathe(Lathe { lathe: pts, at });
+    }
+    let prim = match n.prim.as_str() {
+        "cube" => "box",
+        "cyl" => "cylinder",
+        other => other,
+    };
+    let uses_size = prim == "box" || prim == "ellipsoid" || crate::arch::is_arch_prim(prim);
+    Shape::Prim(Prim {
+        prim: prim.to_string(),
+        at,
+        rot: n.rot,
+        rx: n.rx,
+        rz: n.rz,
+        r: n.r,
+        size: uses_size.then_some([n.w, n.h, n.d]),
+        h: n.h,
+        r2: n.r2,
+        rounded: n.round,
+        axis: n.axis.clone(),
+        shell: n.shell,
+        bevel: n.bevel,
+        displace: n.displace.clone(),
+        displace_amp: n.displace_amp,
+        displace_scale: n.displace_scale,
+        seed: n.seed,
+        taper: n.taper,
+        twist: n.twist,
+    })
+}
+
 fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -785,5 +1175,137 @@ mod tests {
         assert_eq!(sockets.len(), 2);
         assert!((sockets[0].0[1] - 0.92).abs() < 0.03, "top ray hit pillar top: {:?}", sockets[0]);
         assert_eq!(sockets[1].0, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn architectural_primitives_build_from_json_with_valid_uvs_normals_and_glb() {
+        let cottage_json = r#"{
+            "name": "elderglen_gatehouse",
+            "nodes": [
+                { "prim": "box", "part": 0, "w": 6.0, "h": 3.0, "d": 5.0, "y": 1.5 },
+                { "prim": "gable", "part": 1, "w": 6.0, "h": 2.2, "d": 5.0, "y": 4.1, "overhang": 0.45 },
+                { "prim": "arch", "part": 0, "w": 2.6, "h": 2.8, "d": 0.7, "span": 1.5, "pointed": true, "y": 1.4, "z": 2.6 },
+                { "prim": "mullion", "part": 2, "w": 1.1, "h": 1.3, "d": 0.24, "cols": 2, "rows": 2, "sill": true, "x": 1.8, "y": 1.7, "z": 2.52 },
+                { "prim": "battlement", "part": 0, "w": 6.0, "h": 1.1, "d": 0.45, "merlons": 5, "y": 3.55, "z": 2.3 }
+            ],
+            "materials": [
+                { "name": "stone", "preset": "ashlar", "weathering": 0.8 },
+                { "name": "roof", "preset": "terracotta", "weathering": 0.6 },
+                { "name": "timber", "preset": "oak", "weathering": 0.5 }
+            ]
+        }"#;
+        let built = build_str(cottage_json).expect("architectural model builds");
+        assert_eq!(built.parts.len(), 3);
+        for part in &built.parts {
+            let m = &part.mesh;
+            assert!(!m.positions.is_empty(), "{} non-empty", part.name);
+            assert_eq!(m.normals.len(), m.positions.len());
+            assert_eq!(m.uvs.len(), m.positions.len());
+            assert_eq!(m.tangents.len(), m.positions.len());
+            assert_eq!(m.colors.len(), m.positions.len());
+            assert!(!m.indices.is_empty() && m.indices.len() % 3 == 0);
+            for n in &m.normals {
+                assert!(n.iter().all(|v| v.is_finite()));
+            }
+            for uv in &m.uvs {
+                assert!(uv.iter().all(|v| v.is_finite()));
+            }
+            for c in &m.colors {
+                assert!(c.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+            }
+        }
+        let glb = export_glb(&built).expect("exports GLB");
+        assert_eq!(&glb[0..4], b"glTF");
+    }
+
+    #[test]
+    fn cavity_ao_darkens_under_eaves_and_ground_contact_near_y0() {
+        // 1. Grounded stone foundation wall (y = 0..3): bottom vertices near y = 0
+        //    are darker than upper wall vertices due to ground-contact weathering.
+        let wall_json = r#"{
+            "name": "weathered_foundation",
+            "nodes": [
+                { "prim": "box", "part": 0, "w": 4.0, "h": 3.0, "d": 2.0, "y": 1.5 }
+            ],
+            "materials": [
+                { "name": "stone", "preset": "ashlar", "weathering": 1.0 }
+            ]
+        }"#;
+        let wall_built = build_str(wall_json).expect("builds wall");
+        let wall = &wall_built.parts[0].mesh;
+        let mut base_luma = Vec::new();
+        let mut top_wall_luma = Vec::new();
+        for (i, p) in wall.positions.iter().enumerate() {
+            let n = wall.normals[i];
+            if n[2] > 0.8 {
+                let c = wall.colors[i];
+                let luma = (c[0] + c[1] + c[2]) / 3.0;
+                if p[1] < 0.05 {
+                    base_luma.push(luma);
+                } else if p[1] > 2.5 {
+                    top_wall_luma.push(luma);
+                }
+            }
+        }
+        let avg = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
+        assert!(!base_luma.is_empty() && !top_wall_luma.is_empty());
+        assert!(
+            avg(&base_luma) < avg(&top_wall_luma),
+            "ground-contact weathering darkens y=0 base: {} vs upper {}",
+            avg(&base_luma),
+            avg(&top_wall_luma)
+        );
+
+        // 2. Overhanging gable roof: downward-facing eave soffit normals are darker
+        //    than upward-facing roof slope normals.
+        let roof_json = r#"{
+            "name": "weathered_gable",
+            "nodes": [
+                { "prim": "gable", "part": 0, "w": 4.0, "h": 1.8, "d": 2.0, "y": 3.9, "overhang": 0.5 }
+            ],
+            "materials": [
+                { "name": "roof", "preset": "terracotta", "weathering": 1.0 }
+            ]
+        }"#;
+        let roof_built = build_str(roof_json).expect("builds roof");
+        let roof = &roof_built.parts[0].mesh;
+        let mut soffit_luma = Vec::new();
+        let mut top_luma = Vec::new();
+        for (i, n) in roof.normals.iter().enumerate() {
+            if roof.positions[i][2].abs() <= 1.1 {
+                continue;
+            }
+            let c = roof.colors[i];
+            let luma = (c[0] + c[1] + c[2]) / 3.0;
+            if n[1] < -0.4 {
+                soffit_luma.push(luma);
+            } else if n[1] > 0.4 {
+                top_luma.push(luma);
+            }
+        }
+        assert!(!soffit_luma.is_empty() && !top_luma.is_empty());
+        assert!(
+            avg(&soffit_luma) < avg(&top_luma),
+            "under-eave AO darkens soffits: {} vs top {}",
+            avg(&soffit_luma),
+            avg(&top_luma)
+        );
+    }
+
+    #[test]
+    fn architectural_primitives_also_work_via_manifest_model_and_boolean_cut() {
+        let model: Model = serde_json::from_str(
+            r#"{
+                "name": "cut_gable",
+                "nodes": [
+                    { "prim": "gable", "w": 3.0, "h": 1.6, "d": 3.0, "y": 0.8 },
+                    { "prim": "box", "mode": "cut", "w": 0.8, "h": 0.8, "d": 4.0, "y": 0.6 }
+                ],
+                "materials": [{ "name": "roof", "preset": "terracotta", "resolution": 24 }]
+            }"#,
+        )
+        .unwrap();
+        let built = build(&model).expect("manifest Model with gable + cut builds");
+        assert!(built.triangles() > 20);
     }
 }

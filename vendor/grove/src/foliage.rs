@@ -247,6 +247,8 @@ pub fn leaves(sites: &[LeafSite], r: &LeafRecipe, detail: f32, seed: u32) -> Mes
         let n = ((site.count as f32 * detail).round() as u32).max(1);
         let d = norm(site.direction);
         let side0 = perp(d);
+        // Subtle per-cluster painterly hue/warmth shift so neighboring boughs read with lush depth.
+        let cluster_u = (hash(seed, site.key, 0x434C_5553) as f32 / u32::MAX as f32) * 2.0 - 1.0;
         for i in 0..n {
             let slot = i * PER_LEAF;
             let around = rnd.at(slot + SLOT_AROUND) * std::f32::consts::TAU;
@@ -264,6 +266,22 @@ pub fn leaves(sites: &[LeafSite], r: &LeafRecipe, detail: f32, seed: u32) -> Mes
             let flat = rotate(sky_flat(axis), axis, roll);
             let up = norm(cross(axis, flat));
             let sway = (site.sway + r.sway).clamp(0.0, 1.0);
+            // Addressed per-leaf painterly tint: warm sunlit tips, slightly cooler shaded bases.
+            let leaf_u = (hash(seed, site.key, 0x434F_4C00 ^ i) as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            let warm = cluster_u * 0.045 + leaf_u * 0.035;
+            let val = 1.0 + cluster_u * 0.035 + leaf_u * 0.040;
+            let c0 = [
+                (r.color[0] * (val - warm * 0.35)).clamp(0.0, 1.0),
+                (r.color[1] * (val + warm * 0.10)).clamp(0.0, 1.0),
+                (r.color[2] * (val - warm * 0.20)).clamp(0.0, 1.0),
+                r.color[3],
+            ];
+            let c1 = [
+                (r.color_tip[0] * (val + warm * 0.65)).clamp(0.0, 1.0),
+                (r.color_tip[1] * (val + warm * 0.35)).clamp(0.0, 1.0),
+                (r.color_tip[2] * (val - warm * 0.45)).clamp(0.0, 1.0),
+                r.color_tip[3],
+            ];
             leaf_card(
                 &mut m,
                 site.position,
@@ -273,8 +291,8 @@ pub fn leaves(sites: &[LeafSite], r: &LeafRecipe, detail: f32, seed: u32) -> Mes
                 len,
                 wid,
                 r.fold * s,
-                r.color,
-                r.color_tip,
+                c0,
+                c1,
                 sway,
                 site.branch,
                 site.wind,
@@ -427,16 +445,33 @@ pub fn apply_canopy_ao(mesh: &mut MeshData, autumn: f32, textured_cutout: bool) 
         let blade_ao = 0.94 + 0.06 * uv[1];
         let ao = (crown_ao * blade_ao).clamp(0.52, 1.0);
 
+        // Per-cluster painterly tint + warm sunlit tips + deeper cool-emerald interior shade.
+        let branch_id = mesh.uv2.get(k).copied().map(crate::grow::branch_from_uv).unwrap_or(0);
+        let leaf_idx = (k / VERTS_PER_LEAF) as u32;
+        let cluster_var = (hash(0x4341_4E4F, branch_id, 0x5449_4E54) as f32 / u32::MAX as f32) * 2.0 - 1.0;
+        let leaf_var = (hash(0x4C45_4146, branch_id, leaf_idx) as f32 / u32::MAX as f32) * 2.0 - 1.0;
+        let sun_tip = (exposure * (0.65 + 0.35 * sky) * (0.60 + 0.40 * uv[1])).powf(1.5);
+        let deep_shade = (1.0 - exposure).powf(1.3);
+        let tint_r = 1.0 + 0.048 * sun_tip - 0.058 * deep_shade + 0.042 * cluster_var + 0.022 * leaf_var;
+        let tint_g = 1.0 + 0.026 * sun_tip + 0.016 * deep_shade + 0.018 * cluster_var + 0.018 * leaf_var;
+        let tint_b = 1.0 - 0.048 * sun_tip + 0.032 * deep_shade - 0.028 * cluster_var - 0.012 * leaf_var;
+
         let alpha = mesh.colors[k][3];
         if textured_cutout {
-            // Subtle warm golden lift as autumn progresses, without squaring albedo.
-            let r = (ao * (1.0 + 0.04 * autumn)).clamp(0.0, 1.0);
-            let g = (ao * (1.0 - 0.02 * autumn)).clamp(0.0, 1.0);
-            let b = (ao * (1.0 - 0.07 * autumn)).clamp(0.0, 1.0);
+            // Subtle warm golden lift on sunlit outer tips and as autumn progresses,
+            // plus deeper cool interior shade without squaring the botanical albedo.
+            let r = (ao * tint_r * (1.0 + 0.04 * autumn)).clamp(0.48, 1.0);
+            let g = (ao * tint_g * (1.0 - 0.02 * autumn)).clamp(0.48, 1.0);
+            let b = (ao * tint_b * (1.0 - 0.07 * autumn)).clamp(0.46, 1.0);
             mesh.colors[k] = [r, g, b, alpha];
         } else {
             let c = mesh.colors[k];
-            mesh.colors[k] = [c[0] * ao, c[1] * ao, c[2] * ao, alpha];
+            mesh.colors[k] = [
+                (c[0] * ao * tint_r).clamp(0.0, 1.0),
+                (c[1] * ao * tint_g).clamp(0.0, 1.0),
+                (c[2] * ao * tint_b).clamp(0.0, 1.0),
+                alpha,
+            ];
         }
     }
 }

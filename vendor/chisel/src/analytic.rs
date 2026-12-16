@@ -40,6 +40,12 @@ pub fn mesh_prim(p: &Prim, detail: u32) -> Option<MeshData> {
             ellipsoid([s[0] / 2.0, s[1] / 2.0, s[2] / 2.0], detail)
         }
         "torus" => torus(p.r, p.r2, detail),
+        "gable" => crate::arch::mesh_gable(&crate::arch::GableSpec::from_prim(p)),
+        "arch" | "pointed_arch" => {
+            crate::arch::mesh_arch(&crate::arch::ArchSpec::from_prim(p), detail.round() as u32)
+        }
+        "mullion" => crate::arch::mesh_mullion(&crate::arch::MullionSpec::from_prim(p)),
+        "battlement" => crate::arch::mesh_battlement(&crate::arch::BattlementSpec::from_prim(p)),
         _ => return None,
     };
     place(&mut m, p);

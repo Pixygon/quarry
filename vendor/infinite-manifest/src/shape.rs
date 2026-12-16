@@ -177,7 +177,20 @@ fn swizzle_extent(e: [f32; 3], axis: &str) -> [f32; 3] {
 }
 
 /// The primitive names this spec version knows.
-pub const PRIMS: &[&str] = &["sphere", "box", "cylinder", "capsule", "cone", "torus", "ellipsoid"];
+pub const PRIMS: &[&str] = &[
+    "sphere",
+    "box",
+    "cylinder",
+    "capsule",
+    "cone",
+    "torus",
+    "ellipsoid",
+    "gable",
+    "arch",
+    "pointed_arch",
+    "mullion",
+    "battlement",
+];
 /// The combining ops this spec version knows.
 pub const OPS: &[&str] = &["union", "blend", "cut", "intersect"];
 /// Known 3D surface displacement kinds.

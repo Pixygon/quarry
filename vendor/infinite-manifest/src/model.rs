@@ -956,6 +956,11 @@ impl Model {
                     | "torus"
                     | "ellipsoid"
                     | "lathe"
+                    | "gable"
+                    | "arch"
+                    | "pointed_arch"
+                    | "mullion"
+                    | "battlement"
             ) {
                 return Err(format!("step {i}: unknown prim '{}'", n.prim));
             }

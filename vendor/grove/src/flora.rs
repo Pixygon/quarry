@@ -675,13 +675,11 @@ fn blob(b: &mut Builder, c: [f32; 3], r: [f32; 3], seg: usize, rings: usize, col
         let v = ring as f32 / rings as f32;
         let phi = v * std::f32::consts::PI;
         let (sp, cp) = phi.sin_cos();
-        // Volumetric crown AO: sunlit dome on top, self-shadowed underside below.
-        let crown_ao = 0.64 + 0.42 * (cp * 0.5 + 0.5);
-        let ring_col = [
-            (col[0] * crown_ao).min(1.0),
-            (col[1] * crown_ao).min(1.0),
-            (col[2] * crown_ao).min(1.0),
-        ];
+        // Volumetric crown AO: sunlit warm dome on top, deeper cool-shaded underside below.
+        let up_f = cp * 0.5 + 0.5;
+        let crown_ao = 0.62 + 0.44 * up_f;
+        let sun_warm = up_f.powf(2.0);
+        let shade_cool = (1.0 - up_f).powf(1.5);
         for s in 0..seg {
             let u = s as f32 / seg as f32;
             let th = u * std::f32::consts::TAU;
@@ -691,6 +689,12 @@ fn blob(b: &mut Builder, c: [f32; 3], r: [f32; 3], seg: usize, rings: usize, col
             let k = 0.82 + rnd() * 0.36;
             let d = [sp * ct * k, cp * k, sp * st * k];
             let ny = d[1] + 0.14;
+            let dapple = (rnd() - 0.5) * 0.09;
+            let vc = [
+                (col[0] * crown_ao * (1.0 + 0.08 * sun_warm - 0.07 * shade_cool + dapple)).clamp(0.0, 1.0),
+                (col[1] * crown_ao * (1.0 + 0.04 * sun_warm + 0.02 * shade_cool + dapple * 0.8)).clamp(0.0, 1.0),
+                (col[2] * crown_ao * (1.0 - 0.06 * sun_warm + 0.05 * shade_cool - dapple * 0.5)).clamp(0.0, 1.0),
+            ];
             b.v(
                 [c[0] + d[0] * r[0], c[1] + d[1] * r[1], c[2] + d[2] * r[2]],
                 {
@@ -698,7 +702,7 @@ fn blob(b: &mut Builder, c: [f32; 3], r: [f32; 3], seg: usize, rings: usize, col
                     [d[0] / l, ny / l, d[2] / l]
                 },
                 [u, v],
-                ring_col,
+                vc,
                 sway,
             );
         }
@@ -715,26 +719,43 @@ fn blob(b: &mut Builder, c: [f32; 3], r: [f32; 3], seg: usize, rings: usize, col
     }
 }
 
-/// A tapered trunk with basal root-collar flare. Never sways: a tree bends in
-/// its canopy, not its bole.
+/// A tapered trunk with flared root buttresses extending below `y = 0` so trees
+/// seat naturally into sloped hills instead of floating on ridges. Never sways:
+/// a tree bends in its canopy, not its bole.
 fn trunk(b: &mut Builder, h: f32, r0: f32, r1: f32, sides: usize, col: [f32; 3]) {
     let base = b.m.positions.len() as u32;
-    for ring in 0..2 {
-        let (y, r, shade) = if ring == 0 { (0.0, r0 * 1.24, 0.74) } else { (h, r1, 1.0) };
+    let root_depth = (h * 0.045).clamp(0.30, 0.55);
+    let rings = [
+        (-root_depth, r0 * 1.58, 0.58, 0.22f32),
+        (0.0, r0 * 1.24, 0.76, 0.12),
+        (h, r1, 1.0, 0.0),
+    ];
+    for (y, r, shade, flute_amp) in rings {
         let rc = [col[0] * shade, col[1] * shade, col[2] * shade];
+        let v_uv = ((y + root_depth) / (h + root_depth)).clamp(0.0, 1.0);
         for i in 0..sides {
             let a = i as f32 / sides as f32 * std::f32::consts::TAU;
             let (s, c) = a.sin_cos();
-            b.v([c * r, y, s * r], [c, 0.0, s], [i as f32 / sides as f32, y / h], rc, 0.0);
+            let buttress = if flute_amp > 0.0 && sides >= 5 {
+                1.0 + flute_amp * (0.5 + 0.5 * (a * 3.0).cos())
+            } else {
+                1.0
+            };
+            let rr = r * buttress;
+            b.v([c * rr, y, s * rr], [c, 0.0, s], [i as f32 / sides as f32, v_uv], rc, 0.0);
         }
     }
-    for i in 0..sides {
-        let a = base + i as u32;
-        let bq = base + ((i + 1) % sides) as u32;
-        let c = base + (sides + i) as u32;
-        let d = base + (sides + (i + 1) % sides) as u32;
-        b.tri(a, c, bq);
-        b.tri(bq, c, d);
+    for ring in 0..2usize {
+        let r_a = base + (ring * sides) as u32;
+        let r_b = base + ((ring + 1) * sides) as u32;
+        for i in 0..sides {
+            let a = r_a + i as u32;
+            let bq = r_a + ((i + 1) % sides) as u32;
+            let c = r_b + i as u32;
+            let d = r_b + ((i + 1) % sides) as u32;
+            b.tri(a, c, bq);
+            b.tri(bq, c, d);
+        }
     }
 }
 
@@ -1306,5 +1327,40 @@ mod tests {
         let none = scatter_form(&f, &table, Form::Tree, 0.0, 9, None, 20_000).len();
         assert!(sparse < full, "cover 0.25 grew as much as 1.0 ({sparse} vs {full})");
         assert_eq!(none, 0, "cover 0 still grew {none}");
+    }
+
+    /// Scattered trees extend flared root buttresses below `y = 0` so they seat into
+    /// sloped hills instead of floating on ridges, and broadleaf canopies vary in tint.
+    #[test]
+    fn trees_have_submerged_root_buttresses_and_varied_canopy_tint() {
+        let table = default_species();
+        let broadleaf = table.iter().position(|s| s.name == "broadleaf").unwrap();
+        let pl = Plant {
+            position: [0.0, 0.0, 0.0],
+            yaw: 0.0,
+            height: 12.0,
+            tilt: 0.0,
+            tilt_dir: 0.0,
+            color: [0.20, 0.33, 0.14],
+            species: broadleaf as u16,
+        };
+        let m = build(&[pl], &table, Detail::Near);
+        let min_y = m.positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+        assert!(min_y <= -0.35 && min_y >= -0.60, "expected submerged root flare ~-0.45 m, got {min_y:.3}");
+
+        // Broadleaf canopy vertices vary in color between sunlit top and shaded underside.
+        let mut top_r = Vec::new();
+        let mut bot_r = Vec::new();
+        for (p, c) in m.positions.iter().zip(&m.colors) {
+            if p[1] > 10.0 {
+                top_r.push(c[0]);
+            } else if p[1] > 4.5 && p[1] < 6.5 {
+                bot_r.push(c[0]);
+            }
+        }
+        assert!(!top_r.is_empty() && !bot_r.is_empty());
+        let mean_top = top_r.iter().sum::<f32>() / top_r.len() as f32;
+        let mean_bot = bot_r.iter().sum::<f32>() / bot_r.len() as f32;
+        assert!(mean_top > mean_bot * 1.15, "sunlit crown top ({mean_top:.3}) should be brighter/warmer than underside ({mean_bot:.3})");
     }
 }

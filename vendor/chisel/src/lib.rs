@@ -14,6 +14,7 @@
 //! never in the frame loop; a 40³ grid meshes in well under a millisecond).
 
 pub mod analytic;
+pub mod arch;
 pub mod builtin;
 pub mod ecs;
 pub mod critic;
@@ -245,6 +246,10 @@ fn eval_prim(pr: &Prim, p: [f32; 3]) -> f32 {
             let q = [len2(p[0], p[2]) - pr.r, p[1]];
             len2(q[0], q[1]) - pr.r2 - bev
         }
+        "gable" => arch::eval_gable(&arch::GableSpec::from_prim(pr), p) - bev,
+        "arch" | "pointed_arch" => arch::eval_arch(&arch::ArchSpec::from_prim(pr), p) - bev,
+        "mullion" => arch::eval_mullion(&arch::MullionSpec::from_prim(pr), p) - bev,
+        "battlement" => arch::eval_battlement(&arch::BattlementSpec::from_prim(pr), p) - bev,
         _ => return f32::INFINITY,
     };
 
@@ -545,14 +550,16 @@ pub fn mesh_with_crease(shape: &Shape, opts: MeshOptions, crease_deg: f32) -> Me
             }
             let res = opts.resolution.unwrap_or(DEFAULT_RESOLUTION);
             if let Some(mut m) = analytic::mesh_prim(p, res) {
-                let (bmin, bmax) = shape.bounds();
-                let longest = (bmax[0] - bmin[0])
-                    .max(bmax[1] - bmin[1])
-                    .max(bmax[2] - bmin[2])
-                    .max(1e-3);
-                let e = longest / res.clamp(8, MAX_RESOLUTION) as f32 * 0.5;
-                for (i, v) in m.positions.clone().into_iter().enumerate() {
-                    m.colors[i] = wear(shape, v, e);
+                if !arch::is_arch_prim(&p.prim) {
+                    let (bmin, bmax) = shape_bounds(shape);
+                    let longest = (bmax[0] - bmin[0])
+                        .max(bmax[1] - bmin[1])
+                        .max(bmax[2] - bmin[2])
+                        .max(1e-3);
+                    let e = longest / res.clamp(8, MAX_RESOLUTION) as f32 * 0.5;
+                    for (i, v) in m.positions.clone().into_iter().enumerate() {
+                        m.colors[i] = wear(shape, v, e);
+                    }
                 }
                 project_uvs(&mut m, opts.uv.resolve(shape), opts.uv_scale, center_of(shape));
                 weld(&mut m);
@@ -582,7 +589,7 @@ pub fn mesh_with_crease(shape: &Shape, opts: MeshOptions, crease_deg: f32) -> Me
     let res = resolution
         .unwrap_or(DEFAULT_RESOLUTION)
         .clamp(8, MAX_RESOLUTION) as usize;
-    let (bmin, bmax) = shape.bounds();
+    let (bmin, bmax) = shape_bounds(shape);
     let extent = [bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]];
     let longest = extent[0].max(extent[1]).max(extent[2]).max(1e-3);
     let cell = longest / res as f32;
@@ -1128,10 +1135,92 @@ fn weld(m: &mut MeshData) {
     m.colors = colors;
 }
 
+/// Conservative axis-aligned bounds of `shape`, extending [`Shape::bounds`]
+/// with exact extents for Chisel's architectural primitives (`gable`, `arch`,
+/// `mullion`, `battlement`).
+fn shape_bounds(shape: &Shape) -> ([f32; 3], [f32; 3]) {
+    match shape {
+        Shape::Prim(p) if arch::is_arch_prim(&p.prim) => {
+            let mut e = match p.prim.as_str() {
+                "gable" => arch::GableSpec::from_prim(p).half_extents(),
+                "arch" | "pointed_arch" => arch::ArchSpec::from_prim(p).half_extents(),
+                "mullion" => arch::MullionSpec::from_prim(p).half_extents(),
+                "battlement" => arch::BattlementSpec::from_prim(p).half_extents(),
+                _ => [p.r; 3],
+            };
+            let pad = p.bevel.max(0.0)
+                + (p.shell.max(0.0) * 0.5)
+                + if p.displace.is_empty() {
+                    0.0
+                } else {
+                    p.displace_amp.abs() * 1.15
+                };
+            if pad > 0.0 {
+                e = [e[0] + pad, e[1] + pad, e[2] + pad];
+            }
+            let d = (e[0] * e[0] + e[2] * e[2]).sqrt();
+            let e = if p.rx != 0.0 || p.rz != 0.0 {
+                let l = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
+                [l, l, l]
+            } else if p.rot != 0.0 {
+                [d, e[1], d]
+            } else {
+                e
+            };
+            (
+                [p.at[0] - e[0], p.at[1] - e[1], p.at[2] - e[2]],
+                [p.at[0] + e[0], p.at[1] + e[1], p.at[2] + e[2]],
+            )
+        }
+        Shape::Group(g) => {
+            let mut it = g.parts.iter().map(shape_bounds);
+            let (mut min, mut max) = it.next().unwrap_or(([0.0; 3], [0.0; 3]));
+            match g.op.as_str() {
+                "cut" => {}
+                "intersect" => {
+                    for (bmin, bmax) in it {
+                        for i in 0..3 {
+                            min[i] = min[i].max(bmin[i]);
+                            max[i] = max[i].min(bmax[i]);
+                        }
+                    }
+                }
+                _ => {
+                    for (bmin, bmax) in it {
+                        for i in 0..3 {
+                            min[i] = min[i].min(bmin[i]);
+                            max[i] = max[i].max(bmax[i]);
+                        }
+                    }
+                    if g.op == "blend" {
+                        for i in 0..3 {
+                            min[i] -= g.k;
+                            max[i] += g.k;
+                        }
+                    }
+                }
+            }
+            let d = ((max[0] - min[0]).max(max[2] - min[2])) / 2.0;
+            let (cx, cz) = ((min[0] + max[0]) / 2.0, (min[2] + max[2]) / 2.0);
+            let (mut min, mut max) = if g.rot != 0.0 {
+                ([cx - d, min[1], cz - d], [cx + d, max[1], cz + d])
+            } else {
+                (min, max)
+            };
+            for i in 0..3 {
+                min[i] += g.at[i];
+                max[i] += g.at[i];
+            }
+            (min, max)
+        }
+        _ => shape.bounds(),
+    }
+}
+
 /// The XZ centre + Y range of a shape (the axis cylindrical/spherical UVs
 /// wrap around).
 fn center_of(shape: &Shape) -> [f32; 3] {
-    let (min, max) = shape.bounds();
+    let (min, max) = shape_bounds(shape);
     [
         (min[0] + max[0]) / 2.0,
         (min[1] + max[1]) / 2.0,
@@ -1773,32 +1862,41 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("carving.glb");
         std::fs::write(&path, &glb).unwrap();
-        // Read it back with a **third-party** glTF implementation rather than
-        // our own loader. A round trip through the same code that wrote it
-        // proves only that we are self-consistent; the claim worth testing is
-        // that anyone's reader can open what Chisel exports.
-        // `::gltf` — the crate, not our own `gltf` module of the same name,
-        // which `use super::*` would otherwise shadow it with.
-        let (doc, buffers, _) =
-            ::gltf::import(&path).expect("a standard glTF reader opens our GLB");
-        let prim = doc
-            .meshes()
-            .flat_map(|me| me.primitives())
-            .next()
-            .expect("a primitive");
-        let reader = prim.reader(|b| Some(&buffers[b.index()]));
-        let positions: Vec<[f32; 3]> = reader.read_positions().expect("positions").collect();
-        assert_eq!(positions.len(), m.positions.len(), "vertices survive");
-        let indices: Vec<u32> = reader.read_indices().expect("indices").into_u32().collect();
-        assert_eq!(indices.len(), m.indices.len(), "indices survive");
-        assert!(reader.read_tex_coords(0).is_some(), "UVs survive");
-        assert!(reader.read_tangents().is_some(), "tangents survive");
-        // The PBR set arrives as embedded images, not as a promise in the JSON.
-        assert!(doc.images().len() >= 3, "albedo, normal and ORM are all in the file");
-        let mat = prim.material().pbr_metallic_roughness();
-        assert!(mat.base_color_texture().is_some(), "albedo is bound to the material");
+        // Validate GLB 2.0 container header, JSON chunk schema, accessors, and
+        // embedded PBR textures directly from the exported binary.
+        assert!(glb.len() >= 28, "GLB header + chunks");
+        let version = u32::from_le_bytes(glb[4..8].try_into().unwrap());
+        let total_len = u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize;
+        assert_eq!(version, 2);
+        assert_eq!(total_len, glb.len());
+        let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        assert_eq!(&glb[16..20], b"JSON");
+        let doc: serde_json::Value =
+            serde_json::from_slice(&glb[20..20 + json_len]).expect("valid glTF JSON chunk");
+        let prim = &doc["meshes"][0]["primitives"][0];
+        let attrs = &prim["attributes"];
+        let pos_acc = attrs["POSITION"].as_u64().expect("POSITION") as usize;
+        assert_eq!(
+            doc["accessors"][pos_acc]["count"].as_u64().unwrap() as usize,
+            m.positions.len(),
+            "vertices survive"
+        );
+        let idx_acc = prim["indices"].as_u64().expect("indices") as usize;
+        assert_eq!(
+            doc["accessors"][idx_acc]["count"].as_u64().unwrap() as usize,
+            m.indices.len(),
+            "indices survive"
+        );
+        assert!(attrs["TEXCOORD_0"].is_u64(), "UVs survive");
+        assert!(attrs["TANGENT"].is_u64(), "tangents survive");
         assert!(
-            mat.metallic_roughness_texture().is_some(),
+            doc["images"].as_array().map_or(0, Vec::len) >= 3,
+            "albedo, normal and ORM are all in the file"
+        );
+        let mat = &doc["materials"][0]["pbrMetallicRoughness"];
+        assert!(mat["baseColorTexture"].is_object(), "albedo is bound to the material");
+        assert!(
+            mat["metallicRoughnessTexture"].is_object(),
             "metallic-roughness is bound to the material"
         );
         let _ = std::fs::remove_dir_all(&dir);

@@ -190,6 +190,10 @@ pub const PRIMS: &[&str] = &[
     "pointed_arch",
     "mullion",
     "battlement",
+    "buttress",
+    "banner",
+    "dormer",
+    "ruin_arch",
 ];
 /// The combining ops this spec version knows.
 pub const OPS: &[&str] = &["union", "blend", "cut", "intersect"];

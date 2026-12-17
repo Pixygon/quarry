@@ -4,9 +4,20 @@ All notable changes to **Quarry**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.20.0] — 2026-12-17
+## [0.21.0] — 2026-12-17
 
-_New buttress, banner, dormer and ruined-arch shapes, plus more detailed gable roofs and window frames_
+_Golden World-Trees get fuller, glowing crowns, and models can use four new architectural shapes_
+
+### Added
+- Models now accept buttress, banner, dormer and ruined-arch shapes, along with new settings for arch span, banner wave and ruined-stone fracture.
+
+### Improved
+- Tall broadleaf trees now grow fuller, denser crowns, with leaf clusters that scale up with the height of the tree. The built-in World-Tree also gets larger leaves and a warm glow.
+- Trees with a golden-amber leaf palette get richer lighting, with radiant gold sunlit tops, warm shadow depth and amber-tinted leaf veins.
+
+Codex impact: none
+
+## [0.20.0] — 2026-12-17
 
 ### Added
 - Buttresses: a new architectural shape for flared, Gothic-style stone supports, with a wide base, a mid-height ledge and a sloped cap. Width, height, depth and taper are adjustable.

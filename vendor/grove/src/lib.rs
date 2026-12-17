@@ -52,7 +52,10 @@ pub mod hang;
 pub mod rand;
 
 pub use clock::{Clock, Phase, Stage};
-pub use foliage::{apply_canopy_ao, apply_canopy_ao_ex, bake_foliage, leaves, LeafRecipe, LeafShape, LeafSite};
+pub use foliage::{
+    apply_canopy_ao, apply_canopy_ao_ex, apply_canopy_ao_golden, bake_foliage, is_golden_palette, leaves, LeafRecipe,
+    LeafShape, LeafSite,
+};
 pub use grow::{
     branch_from_uv, branch_uv, fallen, grow, grow_planting, BranchInfo, CropRecipe, GrowRecipe, Grown, Pick, Planting,
     Socket, SocketKind, Species, State, WitherRecipe,

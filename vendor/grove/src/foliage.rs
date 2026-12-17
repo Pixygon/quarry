@@ -270,8 +270,10 @@ pub fn leaves(sites: &[LeafSite], r: &LeafRecipe, detail: f32, seed: u32) -> Mes
             let leaf_u = (hash(seed, site.key, 0x434F_4C00 ^ i) as f32 / u32::MAX as f32) * 2.0 - 1.0;
             let puff_u = hash(seed, site.key, 0x5055_4646 ^ i) as f32 / u32::MAX as f32;
             // Subtle deterministic radial puff so clusters form lush cloud-like volumes
-            // rather than tight star-bursts from a single point.
-            let puff_dist = len * 0.26 * puff_u.sqrt();
+            // rather than tight star-bursts from a single point. Monumental crown cards
+            // (`len > 1.5 m`) billow slightly wider to form sculpted canopy clouds.
+            let billow_t = ((len - 1.5) / 2.5).clamp(0.0, 1.0);
+            let puff_dist = len * (0.26 + 0.12 * billow_t) * puff_u.sqrt();
             let leaf_origin = add(site.position, scale(axis, puff_dist));
             let warm = cluster_u * 0.065 + leaf_u * 0.045;
             let val = 1.0 + cluster_u * 0.045 + leaf_u * 0.045;
@@ -401,6 +403,13 @@ fn leaf_card(
     }
 }
 
+/// Returns true when a leaf recipe carries a warm golden-amber hero palette
+/// (such as a Great Golden World-Tree or autumn-gold sacred oak).
+pub fn is_golden_palette(r: &LeafRecipe) -> bool {
+    let tip = r.color_tip;
+    tip[0] >= 0.72 && tip[1] >= 0.48 && tip[0] > tip[2] * 2.2 && tip[0] >= tip[1] * 0.92
+}
+
 /// Bake volumetric canopy-depth ambient occlusion and painterly sun/shade lighting
 /// into foliage vertex colours.
 ///
@@ -408,13 +417,25 @@ fn leaf_card(
 /// shade, while sun-exposed outer crown tops lift with warm golden-amber/lime light
 /// (`+0.18` warm lift) so every tree reads with instant 3D volume even from afar.
 pub fn apply_canopy_ao(mesh: &mut MeshData, autumn: f32, textured_cutout: bool) {
-    apply_canopy_ao_ex(mesh, autumn, textured_cutout, false);
+    apply_canopy_ao_golden(mesh, autumn, textured_cutout, false, false);
 }
 
 /// Extended painterly canopy lighting pass with evergreen/conifer pine-blue underside
 /// shading when `evergreen` is true, or warm-golden vs cool-emerald broadleaf shading
 /// when `evergreen` is false.
 pub fn apply_canopy_ao_ex(mesh: &mut MeshData, autumn: f32, textured_cutout: bool, evergreen: bool) {
+    apply_canopy_ao_golden(mesh, autumn, textured_cutout, evergreen, false);
+}
+
+/// Full painterly canopy lighting pass with optional luminous golden-amber sunlit top
+/// enrichment for golden hero oaks and monumental World-Trees.
+pub fn apply_canopy_ao_golden(
+    mesh: &mut MeshData,
+    autumn: f32,
+    textured_cutout: bool,
+    evergreen: bool,
+    golden: bool,
+) {
     if mesh.positions.is_empty() {
         return;
     }
@@ -451,10 +472,11 @@ pub fn apply_canopy_ao_ex(mesh: &mut MeshData, autumn: f32, textured_cutout: boo
         let shell_s = shell * shell * (3.0 - 2.0 * shell);
         let sky = ((p[1] - cmin[1]) / span_y).clamp(0.0, 1.0);
         let exposure = (shell_s * 0.76 + sky * 0.24).clamp(0.0, 1.0);
-        let crown_ao = (0.52 + 0.52 * exposure).clamp(0.52, 1.0);
+        let min_crown_ao = if golden && !evergreen { 0.58 } else { 0.52 };
+        let crown_ao = (min_crown_ao + (1.04 - min_crown_ao) * exposure).clamp(min_crown_ao, 1.0);
         // Slight petiole-to-tip self-occlusion within each cluster.
         let blade_ao = 0.94 + 0.06 * uv[1];
-        let ao = (crown_ao * blade_ao).clamp(0.52, 1.0);
+        let ao = (crown_ao * blade_ao).clamp(min_crown_ao, 1.0);
 
         // Per-cluster painterly tint + warm sunlit golden-amber/lime outer crown tops
         // (+0.18 warm lift) contrasting against deeper cool-emerald or cool pine-blue undersides.
@@ -464,7 +486,7 @@ pub fn apply_canopy_ao_ex(mesh: &mut MeshData, autumn: f32, textured_cutout: boo
         let leaf_var = (hash(0x4C45_4146, branch_id, leaf_idx) as f32 / u32::MAX as f32) * 2.0 - 1.0;
         let sun_tip = (exposure * (0.55 + 0.45 * sky) * (0.55 + 0.45 * uv[1])).powf(1.4);
         let deep_shade = ((1.0 - exposure) * 0.72 + (1.0 - sky) * 0.28).powf(1.2);
-        let shade_dim = 1.0 - 0.14 * deep_shade;
+        let shade_dim = 1.0 - if golden && !evergreen { 0.10 } else { 0.14 } * deep_shade;
 
         let (tint_r, tint_g, tint_b) = if evergreen {
             // Alpine conifers: warm sunlit golden-olive upper tips vs cool deep pine-blue undersides.
@@ -472,6 +494,18 @@ pub fn apply_canopy_ao_ex(mesh: &mut MeshData, autumn: f32, textured_cutout: boo
                 (1.0 + 0.16 * sun_tip - 0.16 * deep_shade + 0.040 * cluster_var + 0.022 * leaf_var) * shade_dim,
                 (1.0 + 0.10 * sun_tip + 0.01 * deep_shade + 0.020 * cluster_var + 0.016 * leaf_var) * shade_dim,
                 (1.0 - 0.10 * sun_tip + 0.18 * deep_shade - 0.025 * cluster_var - 0.012 * leaf_var) * shade_dim,
+            )
+        } else if golden {
+            // Luminous golden hero oaks / World-Trees: radiant sunlit amber-gold upper crown
+            // glowing warmly against azure/violet skies, with rich warm-amber/emerald shadow depth.
+            let top_glow = (sky * 0.65 + exposure * 0.35).powf(1.25);
+            (
+                (1.0 + 0.26 * sun_tip + 0.12 * top_glow - 0.10 * deep_shade + 0.052 * cluster_var + 0.026 * leaf_var)
+                    * shade_dim,
+                (1.0 + 0.16 * sun_tip + 0.04 * top_glow - 0.02 * deep_shade + 0.026 * cluster_var + 0.018 * leaf_var)
+                    * shade_dim,
+                (1.0 - 0.28 * sun_tip - 0.14 * top_glow + 0.04 * deep_shade - 0.035 * cluster_var - 0.015 * leaf_var)
+                    * shade_dim,
             )
         } else {
             // Broadleaf / Hero Oaks: +0.18 warm golden-amber/lime tops vs cool-emerald undersides.
@@ -486,9 +520,10 @@ pub fn apply_canopy_ao_ex(mesh: &mut MeshData, autumn: f32, textured_cutout: boo
         if textured_cutout {
             // Warm golden lift on sunlit outer crown tops + deeper cool shaded undersides
             // without squaring the botanical albedo.
+            let b_floor = if golden && !evergreen { 0.42 } else { 0.49 };
             let r = (ao * tint_r * (1.0 + 0.06 * autumn)).clamp(0.49, 1.0);
             let g = (ao * tint_g * (1.0 - 0.02 * autumn)).clamp(0.51, 1.0);
-            let b = (ao * tint_b * (1.0 - 0.08 * autumn)).clamp(0.49, 1.0);
+            let b = (ao * tint_b * (1.0 - 0.08 * autumn)).clamp(b_floor, 1.0);
             mesh.colors[k] = [r, g, b, alpha];
         } else {
             let c = mesh.colors[k];
@@ -880,10 +915,16 @@ pub fn bake_foliage(r: &LeafRecipe, evergreen: bool, seed: u32) -> Baked {
             let mut cg = r.color[1] + (r.color_tip[1] - r.color[1]) * grad;
             let mut cb = r.color[2] + (r.color_tip[2] - r.color[2]) * grad;
 
-            // Vascular veins carry lighter yellow-green translucency; margins warm subtly.
-            cr += s.vein * 0.075 + s.edge.powi(3) * 0.035 + mottle * 0.85;
-            cg += s.vein * 0.095 + mottle;
-            cb += s.vein * 0.025 + mottle * 0.45;
+            // Vascular veins carry lighter translucency; golden palettes glow with warm amber veins.
+            if is_golden_palette(r) {
+                cr += s.vein * 0.11 + s.edge.powi(3) * 0.06 + mottle * 0.85;
+                cg += s.vein * 0.085 + s.edge.powi(3) * 0.03 + mottle * 0.90;
+                cb += s.vein * 0.012 + mottle * 0.35;
+            } else {
+                cr += s.vein * 0.075 + s.edge.powi(3) * 0.035 + mottle * 0.85;
+                cg += s.vein * 0.095 + mottle;
+                cb += s.vein * 0.025 + mottle * 0.45;
+            }
 
             // Write edge-matched RGB even on `alpha = 0` texels so bilinear
             // filtering never bleeds black halos along cutout borders.

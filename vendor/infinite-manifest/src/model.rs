@@ -189,6 +189,15 @@ pub struct Node {
     /// Linear array step `[dx, dy, dz]` when `repeat > 1` and `repeat_r == 0`.
     #[serde(default, skip_serializing_if = "is_zero_vec3")]
     pub repeat_step: [f32; 3],
+    /// Clear arch span width in metres (`arch`, `pointed_arch`, `ruin_arch`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub span: f32,
+    /// Sculpted wind-wave amplitude in metres (`banner`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub wave: f32,
+    /// Deterministic fracture seed for weathered ruined stone courses (`ruin_arch`).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub fracture: u32,
 }
 
 impl Default for Node {
@@ -224,6 +233,9 @@ impl Default for Node {
             repeat: 0,
             repeat_r: 0.0,
             repeat_step: [0.0; 3],
+            span: 0.0,
+            wave: 0.0,
+            fracture: 0,
         }
     }
 }
@@ -961,6 +973,10 @@ impl Model {
                     | "pointed_arch"
                     | "mullion"
                     | "battlement"
+                    | "buttress"
+                    | "banner"
+                    | "dormer"
+                    | "ruin_arch"
             ) {
                 return Err(format!("step {i}: unknown prim '{}'", n.prim));
             }

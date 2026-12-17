@@ -70,7 +70,7 @@ use chisel::model::{Built, BuiltPart};
 use chisel::MeshData;
 
 use crate::clock::{Clock, Phase, Stage};
-use crate::foliage::{apply_canopy_ao_ex, bake_foliage, leaves, LeafRecipe, LeafSite};
+use crate::foliage::{apply_canopy_ao_golden, bake_foliage, is_golden_palette, leaves, LeafRecipe, LeafSite};
 use crate::rand::{child_key, unit, Rnd};
 
 // ── Addresses ───────────────────────────────────────────────────────────────
@@ -349,20 +349,21 @@ impl Species {
             sway: 0.28,
             color: [0.34, 0.26, 0.18, 1.0],
             leaves: Some(LeafRecipe {
-                per_tip: 8,
-                along: 0.62,
-                along_count: 4,
+                per_tip: 10,
+                along: 0.78,
+                along_count: 5,
                 depth: 2,
-                length: 2.35,
-                width: 1.75,
-                fold: 0.18,
-                spread: 74.0,
-                droop: 0.22,
-                jitter: 0.30,
-                color: [0.44, 0.50, 0.14, 1.0],
-                color_tip: [0.96, 0.78, 0.24, 1.0],
-                color_autumn: [0.98, 0.62, 0.14, 1.0],
+                length: 3.40,
+                width: 2.75,
+                fold: 0.26,
+                spread: 80.0,
+                droop: 0.20,
+                jitter: 0.32,
+                color: [0.48, 0.44, 0.11, 1.0],
+                color_tip: [1.0, 0.84, 0.24, 1.0],
+                color_autumn: [1.0, 0.66, 0.14, 1.0],
                 shape: "lobed".into(),
+                emissive: 0.22,
                 ..Default::default()
             }),
             ..Default::default()
@@ -1747,19 +1748,74 @@ fn mesh_for(at: &Moment, detail: f32) -> (MeshData, Vec<Branch>, Option<MeshData
     // along the last generations the species carries them on. How many is the
     // year's business — and a crown thinned to nothing is no crown at all.
     let leafiness = at.leafiness();
+    // Compute total tree height from `present` (LOD-invariant) so monumental
+    // broadleaf crowns (> 15 m) scale their billow size and layered canopy fullness
+    // smoothly across all LODs without altering conifers or smaller oaks.
+    let tree_height = present
+        .iter()
+        .flat_map(|b| b.pts.iter())
+        .map(|p| p[1])
+        .fold(0.0f32, f32::max);
+    let monumental = if !s.evergreen && s.spire < 0.4 {
+        ((tree_height - 15.0) / 35.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let leaf_mesh = s.leaves.as_ref().and_then(|lr| {
         if leafiness <= 0.0 {
             return None;
         }
-        let turned = lr.turned(at.clock.autumn());
+        let mut turned = lr.turned(at.clock.autumn());
+        if monumental > 0.0 {
+            let w_raw = ((tree_height - 15.0) / 17.0).clamp(0.0, 1.0);
+            let w = w_raw * w_raw * (3.0 - 2.0 * w_raw);
+            let target_len = (tree_height * 0.084).clamp(0.8, 5.2);
+            let scaled_len = turned.length + (target_len - turned.length).max(0.0) * w;
+            let len_ratio = (scaled_len / turned.length.max(1e-4)).max(1.0);
+            let target_wid = scaled_len * 0.80;
+            turned.length = scaled_len;
+            turned.width = (turned.width * len_ratio).max(turned.width + (target_wid - turned.width).max(0.0) * w);
+            turned.fold *= len_ratio;
+            turned.spread = turned.spread.max(72.0 + 12.0 * monumental).min(88.0);
+            turned.droop = turned.droop.min(0.28 - 0.06 * monumental);
+        }
+
+        let eff_per_tip = if monumental > 0.0 {
+            let boost = (lr.per_tip as f32 * (1.0 + 0.30 * monumental)).round() as u32;
+            boost.max(lr.per_tip).min(13)
+        } else {
+            lr.per_tip
+        };
+        let eff_along = if monumental > 0.0 {
+            lr.along.max(0.66 + 0.16 * monumental).min(0.88)
+        } else {
+            lr.along
+        };
+        let eff_along_count = if monumental > 0.0 {
+            let extra = (1.6 * monumental).round() as u32;
+            (lr.along_count + extra).min(7)
+        } else {
+            lr.along_count
+        };
+        let eff_depth = if monumental >= 0.45 && max_level >= 2 {
+            lr.depth.max(2)
+        } else {
+            lr.depth
+        };
+
         let ends: HashSet<u32> = tips(&drawn).into_iter().collect();
-        let first_level = (max_level + 1).saturating_sub(lr.depth.max(1)).min(max_level);
+        let first_level = (max_level + 1).saturating_sub(eff_depth.max(1)).min(max_level);
         let thin = |n: u32| -> u32 {
             if n == 0 {
                 0
             } else {
                 (n as f32 * leafiness).round() as u32
             }
+        };
+        let along_per = if monumental > 0.25 {
+            ((eff_per_tip as f32 * (0.50 + 0.16 * monumental)).round() as u32).max(1)
+        } else {
+            (eff_per_tip / 2).max(1)
         };
         let mut sites: Vec<LeafSite> = Vec::new();
         for b in drawn.iter().filter(|b| b.level >= first_level && !b.stump) {
@@ -1773,14 +1829,26 @@ fn mesh_for(at: &Moment, detail: f32) -> (MeshData, Vec<Branch>, Option<MeshData
                     position: b.pts[n - 1],
                     direction: norm(sub(b.pts[n - 1], b.pts[n - 2])),
                     sway: b.sway[n - 1],
-                    count: thin(lr.per_tip),
+                    count: thin(eff_per_tip),
+                });
+            } else if monumental > 0.25 && b.level + 1 == max_level {
+                // Bridge secondary-to-tertiary bough junctions with an overlapping
+                // crown cloud so monumental canopies read as sculpted full volumes.
+                let junction_count = ((eff_per_tip as f32 * 0.85).round() as u32).max(1);
+                sites.push(LeafSite {
+                    key: child_key(b.key, KIND_LEAF_TIP, 1),
+                    branch: b.key,
+                    wind: [b.trunk_w[n - 1], b.branch_w[n - 1]],
+                    phase: b.phase,
+                    position: b.pts[n - 1],
+                    direction: norm(sub(b.pts[n - 1], b.pts[n - 2])),
+                    sway: b.sway[n - 1],
+                    count: thin(junction_count),
                 });
             }
-            if lr.along > 0.0 && lr.along_count > 0 {
-                // Along the twig the clusters are smaller than at its tip.
-                let per = (lr.per_tip / 2).max(1);
-                for k in 0..lr.along_count {
-                    let t = 1.0 - lr.along * (k as f32 + 0.5) / lr.along_count as f32;
+            if eff_along > 0.0 && eff_along_count > 0 {
+                for k in 0..eff_along_count {
+                    let t = 1.0 - eff_along * (k as f32 + 0.5) / eff_along_count as f32;
                     let (p, d, _, sw) = sample(b, t);
                     sites.push(LeafSite {
                         key: child_key(b.key, KIND_LEAF_ALONG, k),
@@ -1790,13 +1858,28 @@ fn mesh_for(at: &Moment, detail: f32) -> (MeshData, Vec<Branch>, Option<MeshData
                         position: p,
                         direction: d,
                         sway: sw,
-                        count: thin(per),
+                        count: thin(along_per),
                     });
                 }
             }
         }
+        // Keep monumental crowns well within the < 90k LOD0 real-time vertex budget
+        // (detail-independent cap so LOD thinning stays strictly monotonic).
+        if monumental > 0.0 {
+            const MAX_MONUMENTAL_LEAVES: usize = 7_600;
+            let total_leaves: usize = sites.iter().map(|st| st.count as usize).sum();
+            if total_leaves > MAX_MONUMENTAL_LEAVES {
+                let scale = MAX_MONUMENTAL_LEAVES as f32 / total_leaves as f32;
+                for st in &mut sites {
+                    if st.count > 0 {
+                        st.count = ((st.count as f32 * scale).floor() as u32).max(1);
+                    }
+                }
+            }
+        }
+        let golden = is_golden_palette(&turned);
         let mut mesh = leaves(&sites, &turned, detail, at.seed);
-        apply_canopy_ao_ex(&mut mesh, at.clock.autumn(), lr.texture.is_none(), s.evergreen);
+        apply_canopy_ao_golden(&mut mesh, at.clock.autumn(), lr.texture.is_none(), s.evergreen, golden);
         (!mesh.positions.is_empty()).then_some(mesh)
     });
     let drawn: Vec<Branch> = drawn.into_iter().cloned().collect();
@@ -2986,5 +3069,109 @@ mod tests {
         assert!(giant_h >= 50.0, "explicit 50 m hero oak should reach >= 50 m (got {giant_h:.2} m)");
         let g2_verts: usize = g2.built.parts.iter().map(|p| p.mesh.positions.len()).sum();
         assert!(g2_verts < 90_000, "explicit 50 m hero oak vertex budget ({g2_verts}) exceeded");
+    }
+
+    #[test]
+    fn grove2_world_tree_monumental_canopy_density_and_golden_gradient() {
+        let leaf_surface_area = |m: &MeshData| -> f32 {
+            let mut area = 0.0f32;
+            for tri in m.indices.chunks_exact(3) {
+                let a = m.positions[tri[0] as usize];
+                let b = m.positions[tri[1] as usize];
+                let c = m.positions[tri[2] as usize];
+                let ab = sub(b, a);
+                let ac = sub(c, a);
+                area += 0.5 * len(cross(ab, ac));
+            }
+            area
+        };
+
+        // 1. Built-in monumental World-Tree (~52–58 m)
+        let wt = Species::world_tree();
+        let g = grown(&wt, 777);
+        let wood_verts = g.built.parts[0].mesh.positions.len();
+        let leaf_part = &g.built.parts[1];
+        let leaf_verts = leaf_part.mesh.positions.len();
+        let lod0_verts = wood_verts + leaf_verts;
+        let lod1_verts: usize = g.lods[0].parts.iter().map(|p| p.mesh.positions.len()).sum();
+        let lod2_verts: usize = g.lods[1].parts.iter().map(|p| p.mesh.positions.len()).sum();
+        let (min, max) = g.bounds;
+        let h = max[1] - min[1];
+        let rx = (max[0] - min[0]) * 0.5;
+        let rz = (max[2] - min[2]) * 0.5;
+        let footprint = std::f32::consts::PI * rx * rz;
+        let area = leaf_surface_area(&leaf_part.mesh);
+        let lai = area / footprint.max(1.0);
+        println!(
+            "world_tree: h={h:.1}m span={:.1}x{:.1}m wood={wood_verts} leaves={leaf_verts} ({} cards) lod0={lod0_verts} lod1={lod1_verts} lod2={lod2_verts} leaf_area={area:.0}m^2 LAI={lai:.1}",
+            max[0] - min[0],
+            max[2] - min[2],
+            leaf_verts / crate::foliage::VERTS_PER_LEAF
+        );
+        assert!(lod0_verts < 90_000, "world_tree LOD0 verts {lod0_verts} >= 90k");
+        assert!(lod1_verts < lod0_verts && lod2_verts < lod1_verts);
+        assert!(lai >= 18.0, "world_tree crown LAI ({lai:.1}) too sparse for 150–400 m silhouette");
+        assert!(leaf_part.emissive >= 0.15, "world_tree crown should glow warmly (emissive={})", leaf_part.emissive);
+
+        // Verify enriched golden-amber sunlit top gradient on golden crown.
+        let mut golden_top = 0usize;
+        let mut shaded_inner = 0usize;
+        for (p, c) in leaf_part.mesh.positions.iter().zip(&leaf_part.mesh.colors) {
+            let rel_y = (p[1] - min[1]) / h.max(1e-3);
+            if rel_y > 0.72 && c[0] > 0.90 && c[0] > c[2] + 0.22 {
+                golden_top += 1;
+            }
+            if rel_y < 0.60 && (c[0] + c[1] + c[2]) / 3.0 < 0.78 {
+                shaded_inner += 1;
+            }
+        }
+        assert!(
+            golden_top > 500 && shaded_inner > 500,
+            "world_tree needs strong sunlit golden tops ({golden_top}) and rich shaded depth ({shaded_inner})"
+        );
+
+        // 2. Custom 52 m Elderglen-style recipe with small oak leaf dimensions still scales up to a lush crown.
+        let custom_world_tree = Species {
+            name: "custom_golden_world_tree".into(),
+            height: 23.0,
+            trunk_radius: 3.0,
+            leaves: Some(LeafRecipe {
+                per_tip: 8,
+                along: 0.60,
+                along_count: 4,
+                depth: 2,
+                length: 0.75,
+                width: 0.55,
+                color: [0.46, 0.42, 0.12, 1.0],
+                color_tip: [0.98, 0.80, 0.22, 1.0],
+                shape: "lobed".into(),
+                ..Default::default()
+            }),
+            ..Species::world_tree()
+        };
+        let gc = grown(&custom_world_tree, 777);
+        let gc_verts: usize = gc.built.parts.iter().map(|p| p.mesh.positions.len()).sum();
+        let gc_area = leaf_surface_area(&gc.built.parts[1].mesh);
+        let (cmin, cmax) = gc.bounds;
+        let gc_footprint = std::f32::consts::PI * ((cmax[0] - cmin[0]) * 0.5) * ((cmax[2] - cmin[2]) * 0.5);
+        let gc_lai = gc_area / gc_footprint.max(1.0);
+        println!("custom_52m_world_tree: lod0={gc_verts} leaf_area={gc_area:.0}m^2 LAI={gc_lai:.1}");
+        assert!(gc_verts < 90_000, "custom 52 m world_tree LOD0 verts {gc_verts} >= 90k");
+        assert!(gc_lai >= 15.0, "custom 52 m world_tree LAI ({gc_lai:.1}) should scale up to lush crown");
+
+        // 3. Sacred Oak (~20 m) stays lush and well within budget.
+        let oak = Species::sacred_oak();
+        let go = grown(&oak, 42);
+        let go_verts: usize = go.built.parts.iter().map(|p| p.mesh.positions.len()).sum();
+        let go_area = leaf_surface_area(&go.built.parts[1].mesh);
+        let (omin, omax) = go.bounds;
+        let go_footprint = std::f32::consts::PI * ((omax[0] - omin[0]) * 0.5) * ((omax[2] - omin[2]) * 0.5);
+        let go_lai = go_area / go_footprint.max(1.0);
+        println!(
+            "sacred_oak: h={:.1}m lod0={go_verts} leaf_area={go_area:.0}m^2 LAI={go_lai:.1}",
+            omax[1] - omin[1]
+        );
+        assert!(go_verts < 90_000);
+        assert!(go_lai >= 5.0);
     }
 }

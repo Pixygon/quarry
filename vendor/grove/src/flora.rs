@@ -658,10 +658,140 @@ fn cone(b: &mut Builder, c: [f32; 3], r: f32, h: f32, sides: usize, col: [f32; 3
     }
 }
 
+/// A gracefully drooping, scalloped conifer bough whorl (spruce / fir).
+///
+/// Built from an apex, a sunlit upper shoulder, a scalloped drooping outer skirt,
+/// and a tucked shaded underside so alpine conifers read as lush, layered boughs
+/// with warm sunlit tops and cool deep pine-blue undersides instead of sharp cones.
+#[allow(clippy::too_many_arguments)]
+fn whorl_tier(
+    b: &mut Builder,
+    c: [f32; 3],
+    r: f32,
+    h: f32,
+    droop: f32,
+    sides: usize,
+    lobes: f32,
+    phase: f32,
+    col: [f32; 3],
+    tier_f: f32,
+    sway: f32,
+) {
+    let sides = sides.max(5);
+    let base = b.m.positions.len() as u32;
+    let sun_boost = 0.88 + 0.24 * tier_f;
+    // Warm sunlit upper foliage vs cool deep pine-blue shaded undersides.
+    let col_apex = [
+        (col[0] * sun_boost * 1.18).clamp(0.0, 1.0),
+        (col[1] * sun_boost * 1.12).clamp(0.0, 1.0),
+        (col[2] * sun_boost * 0.92).clamp(0.0, 1.0),
+    ];
+    let col_shoulder = [
+        (col[0] * sun_boost * 1.12).clamp(0.0, 1.0),
+        (col[1] * sun_boost * 1.08).clamp(0.0, 1.0),
+        (col[2] * sun_boost * 0.96).clamp(0.0, 1.0),
+    ];
+    let col_tip = [
+        (col[0] * (0.86 + 0.14 * tier_f) * 1.04).clamp(0.0, 1.0),
+        (col[1] * (0.88 + 0.12 * tier_f) * 1.02).clamp(0.0, 1.0),
+        (col[2] * (0.90 + 0.08 * tier_f) * 1.04).clamp(0.0, 1.0),
+    ];
+    let col_under = [
+        (col[0] * 0.46).clamp(0.0, 1.0),
+        (col[1] * 0.56).clamp(0.0, 1.0),
+        (col[2] * 0.74).clamp(0.0, 1.0),
+    ];
+
+    // Vertex 0: apex
+    b.v([c[0], c[1] + h, c[2]], [0.0, 1.0, 0.0], [0.5, 1.0], col_apex, sway);
+
+    // Ring 1: sunlit upper shoulder
+    let r1_base = base + 1;
+    for i in 0..sides {
+        let u = i as f32 / sides as f32;
+        let a = u * std::f32::consts::TAU;
+        let (s, co) = a.sin_cos();
+        let lobe = 0.88 + 0.16 * (0.5 + 0.5 * (a * lobes + phase).cos());
+        let rr = r * 0.54 * lobe;
+        let y = c[1] + h * 0.50;
+        let n = [co * 0.65, 0.76, s * 0.65];
+        b.v([c[0] + co * rr, y, c[2] + s * rr], n, [u, 0.55], col_shoulder, sway * 0.82);
+    }
+
+    // Ring 2: gracefully drooping scalloped outer bough tips
+    let r2_base = r1_base + sides as u32;
+    for i in 0..sides {
+        let u = i as f32 / sides as f32;
+        let a = u * std::f32::consts::TAU;
+        let (s, co) = a.sin_cos();
+        let crest = 0.5 + 0.5 * (a * lobes + phase).cos();
+        let lobe = 0.76 + 0.30 * crest;
+        let rr = r * lobe;
+        // Longer bough lobes droop slightly further under their own weight.
+        let y = c[1] - droop * (0.55 + 0.55 * crest);
+        let n = [co * 0.88, 0.42, s * 0.88];
+        let tip_c = [
+            (col_tip[0] * (0.94 + 0.14 * crest)).clamp(0.0, 1.0),
+            (col_tip[1] * (0.95 + 0.10 * crest)).clamp(0.0, 1.0),
+            (col_tip[2] * (1.02 - 0.06 * crest)).clamp(0.0, 1.0),
+        ];
+        b.v([c[0] + co * rr, y, c[2] + s * rr], n, [u, 0.15], tip_c, sway * 0.60);
+    }
+
+    // Ring 2b: separate underside rim ring at the drooping bough tips so the
+    // underside faces carry crisp downward-outward normals and cool pine-blue shade.
+    let r2u_base = r2_base + sides as u32;
+    for i in 0..sides {
+        let u = i as f32 / sides as f32;
+        let a = u * std::f32::consts::TAU;
+        let (s, co) = a.sin_cos();
+        let crest = 0.5 + 0.5 * (a * lobes + phase).cos();
+        let lobe = 0.76 + 0.30 * crest;
+        let rr = r * lobe;
+        let y = c[1] - droop * (0.55 + 0.55 * crest);
+        let n = [co * 0.35, -0.94, s * 0.35];
+        b.v([c[0] + co * rr, y, c[2] + s * rr], n, [u, 0.12], col_under, sway * 0.60);
+    }
+
+    // Ring 3: cool deep pine-blue shaded underside tuck
+    let r3_base = r2u_base + sides as u32;
+    for i in 0..sides {
+        let u = i as f32 / sides as f32;
+        let a = u * std::f32::consts::TAU;
+        let (s, co) = a.sin_cos();
+        let rr = r * 0.28;
+        let y = c[1] - droop * 0.30;
+        let n = [co * 0.25, -0.96, s * 0.25];
+        b.v([c[0] + co * rr, y, c[2] + s * rr], n, [u, 0.0], col_under, sway * 0.32);
+    }
+
+    // Apex -> Ring 1 (CCW outside)
+    for i in 0..sides {
+        let a = r1_base + i as u32;
+        let next = r1_base + ((i + 1) % sides) as u32;
+        b.tri(base, next, a);
+    }
+    // Ring 1 -> Ring 2 (upper skirt, CCW outside) and Ring 2b -> Ring 3 (underside, CCW outside)
+    for (hi, lo) in [(r1_base, r2_base), (r2u_base, r3_base)] {
+        for i in 0..sides {
+            let a = hi + i as u32;
+            let next = hi + ((i + 1) % sides) as u32;
+            let c2 = lo + i as u32;
+            let d = lo + ((i + 1) % sides) as u32;
+            b.tri(a, next, c2);
+            b.tri(next, d, c2);
+        }
+    }
+}
+
 // A mesh generator takes the parameters the shape has; splitting them into a
 // struct to satisfy a lint would only move the same nine numbers somewhere else.
 #[allow(clippy::too_many_arguments)]
-/// A squashed low-poly blob — the broadleaf canopy and the body of a shrub.
+/// A cloud-like painterly foliage cluster — broadleaf canopies and shrubs.
+///
+/// Uses smooth harmonic billowing with a gently flattened underside and rich
+/// vertex-color lighting: warm sunlit golden-amber/lime outer crown tops (`+0.18`
+/// warm lift) contrasting against deeper cool-emerald shaded undersides.
 fn blob(b: &mut Builder, c: [f32; 3], r: [f32; 3], seg: usize, rings: usize, col: [f32; 3], sway: f32, seed: u32) {
     let base = b.m.positions.len() as u32;
     let mut h = seed | 1;
@@ -671,29 +801,36 @@ fn blob(b: &mut Builder, c: [f32; 3], r: [f32; 3], seg: usize, rings: usize, col
         h ^= h << 5;
         h as f32 / u32::MAX as f32
     };
+    let phase1 = rnd() * std::f32::consts::TAU;
+    let phase2 = rnd() * std::f32::consts::TAU;
     for ring in 0..=rings {
         let v = ring as f32 / rings as f32;
         let phi = v * std::f32::consts::PI;
         let (sp, cp) = phi.sin_cos();
-        // Volumetric crown AO: sunlit warm dome on top, deeper cool-shaded underside below.
+        // Gently flatten the underside so each cluster sits like a lush foliage cloud.
+        let cp_shaped = if cp < 0.0 { cp * 0.80 } else { cp };
+        // Enriched painterly crown lighting: warm sunlit golden-amber/lime dome on top,
+        // deeper cool-emerald shaded underside below for instant 3D volume from afar.
         let up_f = cp * 0.5 + 0.5;
-        let crown_ao = 0.62 + 0.44 * up_f;
-        let sun_warm = up_f.powf(2.0);
-        let shade_cool = (1.0 - up_f).powf(1.5);
+        let crown_ao = 0.48 + 0.62 * up_f.powf(0.85);
+        let sun_warm = up_f.powf(1.65);
+        let shade_cool = (1.0 - up_f).powf(1.35);
         for s in 0..seg {
             let u = s as f32 / seg as f32;
             let th = u * std::f32::consts::TAU;
             let (st, ct) = th.sin_cos();
-            // Per-vertex wobble: a canopy is not an ellipsoid, and the silhouette
-            // is the only part of a distant tree anyone actually sees.
-            let k = 0.82 + rnd() * 0.36;
-            let d = [sp * ct * k, cp * k, sp * st * k];
-            let ny = d[1] + 0.14;
-            let dapple = (rnd() - 0.5) * 0.09;
+            // Smooth cloud-like harmonic billowing + subtle organic variation.
+            let billow = 1.0
+                + 0.14 * (th * 3.0 + phase1).sin() * sp
+                + 0.08 * (th * 2.0 - phi * 2.0 + phase2).cos() * sp;
+            let k = (billow + (rnd() - 0.5) * 0.08).clamp(0.78, 1.24);
+            let d = [sp * ct * k, cp_shaped * k, sp * st * k];
+            let ny = d[1] + 0.16;
+            let dapple = (rnd() - 0.5) * 0.07;
             let vc = [
-                (col[0] * crown_ao * (1.0 + 0.08 * sun_warm - 0.07 * shade_cool + dapple)).clamp(0.0, 1.0),
-                (col[1] * crown_ao * (1.0 + 0.04 * sun_warm + 0.02 * shade_cool + dapple * 0.8)).clamp(0.0, 1.0),
-                (col[2] * crown_ao * (1.0 - 0.06 * sun_warm + 0.05 * shade_cool - dapple * 0.5)).clamp(0.0, 1.0),
+                (col[0] * crown_ao * (1.0 + 0.18 * sun_warm - 0.16 * shade_cool + dapple)).clamp(0.0, 1.0),
+                (col[1] * crown_ao * (1.0 + 0.13 * sun_warm + 0.04 * shade_cool + dapple * 0.7)).clamp(0.0, 1.0),
+                (col[2] * crown_ao * (1.0 - 0.08 * sun_warm + 0.14 * shade_cool - dapple * 0.4)).clamp(0.0, 1.0),
             ];
             b.v(
                 [c[0] + d[0] * r[0], c[1] + d[1] * r[1], c[2] + d[2] * r[2]],
@@ -724,7 +861,7 @@ fn blob(b: &mut Builder, c: [f32; 3], r: [f32; 3], seg: usize, rings: usize, col
 /// a tree bends in its canopy, not its bole.
 fn trunk(b: &mut Builder, h: f32, r0: f32, r1: f32, sides: usize, col: [f32; 3]) {
     let base = b.m.positions.len() as u32;
-    let root_depth = (h * 0.045).clamp(0.30, 0.55);
+    let root_depth = (h * 0.072).clamp(0.38, 0.55);
     let rings = [
         (-root_depth, r0 * 1.58, 0.58, 0.22f32),
         (0.0, r0 * 1.24, 0.76, 0.12),
@@ -755,6 +892,132 @@ fn trunk(b: &mut Builder, h: f32, r0: f32, r1: f32, sides: usize, col: [f32; 3])
             let d = r_b + ((i + 1) % sides) as u32;
             b.tri(a, c, bq);
             b.tri(bq, c, d);
+        }
+    }
+}
+
+/// An asymmetric wind-swept curved trunk with flared submerged root buttresses.
+/// Returns `(mid_upper_pos, top_pos)` so spreading primary boughs and canopy
+/// clouds anchor directly onto the curved bole.
+#[allow(clippy::too_many_arguments)]
+fn curved_trunk(
+    b: &mut Builder,
+    h: f32,
+    r0: f32,
+    r1: f32,
+    sides: usize,
+    col: [f32; 3],
+    curve_dir: f32,
+    curve_amp: f32,
+) -> ([f32; 3], [f32; 3]) {
+    let base = b.m.positions.len() as u32;
+    let root_depth = (h * 0.072).clamp(0.38, 0.55);
+    let (ds, dc) = curve_dir.sin_cos();
+    let offset = |t: f32| -> [f32; 2] {
+        let sway_c = curve_amp * h * (0.55 * t * t + 0.22 * (t * std::f32::consts::PI).sin());
+        let cross_c = curve_amp * h * 0.14 * (t * std::f32::consts::PI).sin();
+        [dc * sway_c - ds * cross_c, ds * sway_c + dc * cross_c]
+    };
+    let specs: [(f32, f32, f32, f32, f32); 5] = [
+        (-root_depth, r0 * 1.66, 0.56, 0.24, 0.0),
+        (0.0, r0 * 1.28, 0.74, 0.14, 0.0),
+        (h * 0.36, r0 * 0.86 + r1 * 0.14, 0.88, 0.0, 0.36),
+        (h * 0.72, r0 * 0.42 + r1 * 0.58, 0.96, 0.0, 0.72),
+        (h, r1, 1.0, 0.0, 1.0),
+    ];
+    for (y, r, shade, flute_amp, t) in specs {
+        let [ox, oz] = if t > 0.0 { offset(t) } else { [0.0, 0.0] };
+        let rc = [col[0] * shade, col[1] * shade, col[2] * shade];
+        let v_uv = ((y + root_depth) / (h + root_depth)).clamp(0.0, 1.0);
+        for i in 0..sides {
+            let a = i as f32 / sides as f32 * std::f32::consts::TAU;
+            let (s, c) = a.sin_cos();
+            let buttress = if flute_amp > 0.0 && sides >= 5 {
+                1.0 + flute_amp * (0.5 + 0.5 * (a * 4.0).cos())
+            } else {
+                1.0
+            };
+            let rr = r * buttress;
+            b.v([ox + c * rr, y, oz + s * rr], [c, 0.0, s], [i as f32 / sides as f32, v_uv], rc, 0.0);
+        }
+    }
+    for ring in 0..4usize {
+        let r_a = base + (ring * sides) as u32;
+        let r_b = base + ((ring + 1) * sides) as u32;
+        for i in 0..sides {
+            let a = r_a + i as u32;
+            let bq = r_a + ((i + 1) % sides) as u32;
+            let c = r_b + i as u32;
+            let d = r_b + ((i + 1) % sides) as u32;
+            b.tri(a, c, bq);
+            b.tri(bq, c, d);
+        }
+    }
+    let m_off = offset(0.76);
+    let t_off = offset(1.0);
+    ([m_off[0], h * 0.76, m_off[1]], [t_off[0], h, t_off[1]])
+}
+
+/// A gently arched spreading primary bough connecting the upper trunk to an outer
+/// canopy cloud. Wound CCW-outside with outward radial normals.
+#[allow(clippy::too_many_arguments)]
+fn bough(b: &mut Builder, p0: [f32; 3], p1: [f32; 3], r0: f32, r1: f32, sides: usize, col: [f32; 3], sway: f32) {
+    let sides = sides.max(4);
+    let base = b.m.positions.len() as u32;
+    let dx = p1[0] - p0[0];
+    let dy = p1[1] - p0[1];
+    let dz = p1[2] - p0[2];
+    let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-4);
+    let dir = [dx / len, dy / len, dz / len];
+    let alt = if dir[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+    // f1 = normalize(dir x alt), f2 = dir x f1 (so f1 x f2 = dir).
+    let raw1 = [
+        dir[1] * alt[2] - dir[2] * alt[1],
+        dir[2] * alt[0] - dir[0] * alt[2],
+        dir[0] * alt[1] - dir[1] * alt[0],
+    ];
+    let l1 = (raw1[0] * raw1[0] + raw1[1] * raw1[1] + raw1[2] * raw1[2]).sqrt().max(1e-5);
+    let f1 = [raw1[0] / l1, raw1[1] / l1, raw1[2] / l1];
+    let f2 = [
+        dir[1] * f1[2] - dir[2] * f1[1],
+        dir[2] * f1[0] - dir[0] * f1[2],
+        dir[0] * f1[1] - dir[1] * f1[0],
+    ];
+    let mid = [
+        (p0[0] + p1[0]) * 0.5,
+        (p0[1] + p1[1]) * 0.5 + len * 0.08,
+        (p0[2] + p1[2]) * 0.5,
+    ];
+    let rings = [
+        (p0, r0, 0.82, 0.0f32),
+        (mid, (r0 + r1) * 0.52, 0.94, sway * 0.5),
+        (p1, r1, 1.0, sway),
+    ];
+    for (ri, (pos, r, shade, sw)) in rings.into_iter().enumerate() {
+        let rc = [col[0] * shade, col[1] * shade, col[2] * shade];
+        for i in 0..sides {
+            let u = i as f32 / sides as f32;
+            let a = u * std::f32::consts::TAU;
+            let (s, c) = a.sin_cos();
+            let n = [
+                f1[0] * c + f2[0] * s,
+                f1[1] * c + f2[1] * s,
+                f1[2] * c + f2[2] * s,
+            ];
+            let p = [pos[0] + n[0] * r, pos[1] + n[1] * r, pos[2] + n[2] * r];
+            b.v(p, n, [u, ri as f32 * 0.5], rc, sw);
+        }
+    }
+    for ring in 0..2usize {
+        let r_a = base + (ring * sides) as u32;
+        let r_b = base + ((ring + 1) * sides) as u32;
+        for i in 0..sides {
+            let a = r_a + i as u32;
+            let bq = r_a + ((i + 1) % sides) as u32;
+            let c = r_b + i as u32;
+            let d = r_b + ((i + 1) % sides) as u32;
+            b.tri(a, bq, c);
+            b.tri(bq, d, c);
         }
     }
 }
@@ -885,38 +1148,172 @@ pub fn build(plants: &[Plant], table: &[Species], detail: Detail) -> chisel::Mes
             Form::Tree => {
                 let h = pl.height;
                 let sides = match detail { Detail::Near => 6, Detail::Mid => 5, Detail::Far => 4 };
-                let bark = [0.20, 0.15, 0.11];
-                if sp.name.contains("conifer") {
-                    trunk(&mut b, h, h * 0.030, h * 0.010, sides, bark);
-                    // Stacked skirts, widest at the bottom — a spruce silhouette
-                    // is the stack, not the individual cone.
-                    let tiers = match detail { Detail::Near => 4, Detail::Mid => 3, Detail::Far => 2 };
+                let bark = [0.22, 0.16, 0.12];
+                let is_conifer = sp.name.contains("conifer")
+                    || sp.name.contains("spruce")
+                    || sp.name.contains("fir");
+                if is_conifer {
+                    // Sturdy grounded spruce/fir trunk with buttress roots.
+                    trunk(&mut b, h * 0.94, h * 0.042, h * 0.011, sides, bark);
+                    // Lush, gracefully drooping tiered bough whorls — warm sunlit upper
+                    // foliage contrasting against cool deep pine-blue undersides.
+                    let (tiers, w_sides) = match detail {
+                        Detail::Near => (6, 10),
+                        Detail::Mid => (4, 8),
+                        Detail::Far => (3, 6),
+                    };
+                    let lobes = if detail == Detail::Near { 6.0 } else { 5.0 };
                     for t in 0..tiers {
-                        let f = t as f32 / tiers as f32;
-                        let y = h * (0.24 + f * 0.56);
-                        let r = h * 0.30 * (1.0 - f * 0.62);
-                        let tier_shade = 0.86 + 0.18 * f;
-                        let tc = [
-                            (pl.color[0] * tier_shade).min(1.0),
-                            (pl.color[1] * tier_shade).min(1.0),
-                            (pl.color[2] * tier_shade).min(1.0),
-                        ];
-                        cone(&mut b, [0.0, y, 0.0], r, h * 0.42, sides + 2, tc, (0.22 + f * 0.3) * scale);
+                        let f = if tiers > 1 { t as f32 / (tiers - 1) as f32 } else { 0.5 };
+                        let y = h * (0.17 + f * 0.68);
+                        let r = h * 0.39 * (1.0 - f * 0.72).powf(0.84);
+                        let tier_h = h * (0.28 - f * 0.08);
+                        let droop = h * 0.056 * (1.0 - f * 0.62);
+                        let phase = pl.yaw + t as f32 * 2.399_96 + i as f32 * 0.37;
+                        whorl_tier(
+                            &mut b,
+                            [0.0, y, 0.0],
+                            r,
+                            tier_h,
+                            droop,
+                            w_sides,
+                            lobes,
+                            phase,
+                            pl.color,
+                            f,
+                            (0.20 + f * 0.34) * scale,
+                        );
                     }
                 } else {
-                    trunk(&mut b, h * 0.55, h * 0.035, h * 0.022, sides, bark);
+                    // Broadleaf / Oak: asymmetric wind-swept curved trunk + spreading primary
+                    // boughs + broad, cloud-like layered painterly canopy clusters.
+                    let curve_dir = pl.yaw + 0.75 + (i as f32 * 1.618).fract() * 0.6;
+                    let curve_amp = if detail == Detail::Far { 0.05 } else { 0.095 };
+                    let (mid_top, top) = curved_trunk(
+                        &mut b,
+                        h * 0.56,
+                        h * 0.046,
+                        h * 0.028,
+                        sides,
+                        bark,
+                        curve_dir,
+                        curve_amp,
+                    );
                     let (seg, rings) = match detail {
                         Detail::Near => (8, 5),
                         Detail::Mid => (6, 4),
                         Detail::Far => (5, 3),
                     };
-                    let blobs = if detail == Detail::Far { 1 } else { 2 };
-                    for k in 0..blobs {
-                        let f = k as f32;
-                        blob(&mut b,
-                             [h * 0.06 * f, h * (0.68 + f * 0.16), h * -0.05 * f],
-                             [h * (0.34 - f * 0.07), h * (0.28 - f * 0.05), h * (0.34 - f * 0.07)],
-                             seg, rings, pl.color, (0.30 + f * 0.12) * scale, 0x51ed ^ (i as u32 * 7 + k as u32));
+                    let seed_base = 0x51ed ^ (i as u32).wrapping_mul(17);
+                    // Broad sunlit upper crown dome anchored above the wind-swept trunk top.
+                    let crown_col = [
+                        (pl.color[0] * 1.08).min(1.0),
+                        (pl.color[1] * 1.05).min(1.0),
+                        (pl.color[2] * 0.96).min(1.0),
+                    ];
+                    blob(
+                        &mut b,
+                        [top[0] + curve_dir.cos() * h * 0.04, h * 0.80, top[2] + curve_dir.sin() * h * 0.04],
+                        [h * 0.36, h * 0.25, h * 0.36],
+                        seg,
+                        rings,
+                        crown_col,
+                        0.42 * scale,
+                        seed_base,
+                    );
+                    match detail {
+                        Detail::Near => {
+                            // 4 asymmetric layered cloud clusters around spreading primary boughs.
+                            let bough_specs: [(f32, f32, f32, f32, f32, f32); 4] = [
+                                (0.0, 0.30, 0.66, 0.30, 0.21, 0.94),
+                                (1.55, 0.27, 0.72, 0.28, 0.20, 1.02),
+                                (3.25, 0.32, 0.63, 0.31, 0.22, 0.90),
+                                (4.85, 0.25, 0.74, 0.26, 0.19, 1.04),
+                            ];
+                            for (k, &(ang_off, reach, cy_f, rx_f, ry_f, tint_f)) in bough_specs.iter().enumerate() {
+                                let ang = curve_dir + ang_off;
+                                let (sa, ca) = ang.sin_cos();
+                                let anchor = if k % 2 == 0 { mid_top } else { top };
+                                let end = [top[0] + ca * h * reach, h * cy_f, top[2] + sa * h * reach];
+                                if k < 3 {
+                                    bough(
+                                        &mut b,
+                                        anchor,
+                                        [
+                                            anchor[0] + (end[0] - anchor[0]) * 0.82,
+                                            anchor[1] + (end[1] - anchor[1]) * 0.78,
+                                            anchor[2] + (end[2] - anchor[2]) * 0.82,
+                                        ],
+                                        h * 0.022,
+                                        h * 0.011,
+                                        4,
+                                        bark,
+                                        0.18 * scale,
+                                    );
+                                }
+                                let cl_col = [
+                                    (pl.color[0] * tint_f).clamp(0.0, 1.0),
+                                    (pl.color[1] * (0.96 + 0.06 * tint_f)).clamp(0.0, 1.0),
+                                    (pl.color[2] * (1.06 - 0.06 * tint_f)).clamp(0.0, 1.0),
+                                ];
+                                blob(
+                                    &mut b,
+                                    end,
+                                    [h * rx_f, h * ry_f, h * rx_f],
+                                    seg,
+                                    rings,
+                                    cl_col,
+                                    (0.30 + 0.04 * k as f32) * scale,
+                                    seed_base ^ (k as u32 + 1).wrapping_mul(31),
+                                );
+                            }
+                        }
+                        Detail::Mid => {
+                            // 2 spreading shoulders + primary boughs for mid-distance silhouette.
+                            for (k, &(ang_off, reach, cy_f)) in [(0.4f32, 0.28f32, 0.66f32), (3.5, 0.27, 0.69)].iter().enumerate() {
+                                let ang = curve_dir + ang_off;
+                                let (sa, ca) = ang.sin_cos();
+                                let end = [top[0] + ca * h * reach, h * cy_f, top[2] + sa * h * reach];
+                                bough(
+                                    &mut b,
+                                    mid_top,
+                                    [
+                                        mid_top[0] + (end[0] - mid_top[0]) * 0.78,
+                                        mid_top[1] + (end[1] - mid_top[1]) * 0.75,
+                                        mid_top[2] + (end[2] - mid_top[2]) * 0.78,
+                                    ],
+                                    h * 0.022,
+                                    h * 0.012,
+                                    4,
+                                    bark,
+                                    0.18 * scale,
+                                );
+                                blob(
+                                    &mut b,
+                                    end,
+                                    [h * 0.30, h * 0.22, h * 0.30],
+                                    seg,
+                                    rings,
+                                    pl.color,
+                                    0.32 * scale,
+                                    seed_base ^ (k as u32 + 1).wrapping_mul(31),
+                                );
+                            }
+                        }
+                        Detail::Far => {
+                            // 1 wide asymmetric lower cloud so distant silhouettes stay broad & painterly.
+                            let ang = curve_dir + 2.4;
+                            blob(
+                                &mut b,
+                                [top[0] + ang.cos() * h * 0.18, h * 0.66, top[2] + ang.sin() * h * 0.18],
+                                [h * 0.35, h * 0.23, h * 0.35],
+                                seg,
+                                rings,
+                                pl.color,
+                                0.30 * scale,
+                                seed_base ^ 31,
+                            );
+                        }
                     }
                 }
             }
@@ -1362,5 +1759,121 @@ mod tests {
         let mean_top = top_r.iter().sum::<f32>() / top_r.len() as f32;
         let mean_bot = bot_r.iter().sum::<f32>() / bot_r.len() as f32;
         assert!(mean_top > mean_bot * 1.15, "sunlit crown top ({mean_top:.3}) should be brighter/warmer than underside ({mean_bot:.3})");
+    }
+
+    /// Grove 2.0: Broadleaf canopies are wide, layered cloud clusters with strong
+    /// painterly warm-golden-top vs cool-emerald-underside contrast, and alpine conifers
+    /// have lush drooping tiered bough whorls with cool deep pine-blue undersides.
+    #[test]
+    fn grove2_broadleaf_and_conifer_canopy_fullness_and_painterly_contrast() {
+        let table = default_species();
+        let broadleaf = table.iter().position(|s| s.name == "broadleaf").unwrap();
+        let conifer = table.iter().position(|s| s.name == "conifer").unwrap();
+
+        // Broadleaf fullness & painterly lighting
+        let oak = Plant {
+            position: [0.0, 0.0, 0.0],
+            yaw: 0.4,
+            height: 14.0,
+            tilt: 0.0,
+            tilt_dir: 0.0,
+            color: [0.22, 0.36, 0.15],
+            species: broadleaf as u16,
+        };
+        let om = build(&[oak], &table, Detail::Near);
+        let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
+        let (mut min_z, mut max_z) = (f32::MAX, f32::MIN);
+        let (mut top_r, mut top_b, mut top_n) = (0.0f32, 0.0f32, 0usize);
+        let (mut bot_r, mut bot_g, mut bot_b, mut bot_n) = (0.0f32, 0.0f32, 0.0f32, 0usize);
+        for (p, c) in om.positions.iter().zip(&om.colors) {
+            if p[1] > 6.5 {
+                min_x = min_x.min(p[0]);
+                max_x = max_x.max(p[0]);
+                min_z = min_z.min(p[2]);
+                max_z = max_z.max(p[2]);
+            }
+            if p[1] > 12.2 {
+                top_r += c[0];
+                top_b += c[2];
+                top_n += 1;
+            } else if p[1] > 5.5 && p[1] < 7.8 && c[3] < 0.99 {
+                bot_r += c[0];
+                bot_g += c[1];
+                bot_b += c[2];
+                bot_n += 1;
+            }
+        }
+        let span_x = max_x - min_x;
+        let span_z = max_z - min_z;
+        assert!(
+            span_x > oak.height * 0.80 && span_z > oak.height * 0.80,
+            "broadleaf canopy should be broad and cloud-like (span {span_x:.2}x{span_z:.2} m for h={})",
+            oak.height
+        );
+        assert!(top_n > 0 && bot_n > 0);
+        let top_rb = (top_r / top_n as f32) / (top_b / top_n as f32).max(1e-4);
+        let bot_rb = (bot_r / bot_n as f32) / (bot_b / bot_n as f32).max(1e-4);
+        assert!(
+            top_rb > bot_rb * 1.25,
+            "sunlit broadleaf crown tops (R/B={top_rb:.2}) should be markedly warmer than cool-emerald undersides (R/B={bot_rb:.2})"
+        );
+        assert!(
+            bot_g / bot_n as f32 > bot_r / bot_n as f32 * 1.4,
+            "shaded broadleaf undersides should stay rich cool-emerald"
+        );
+
+        // Alpine conifer tiered whorl fullness & warm-top vs cool pine-blue underside contrast
+        let spruce = Plant {
+            position: [0.0, 0.0, 0.0],
+            yaw: 1.1,
+            height: 18.0,
+            tilt: 0.0,
+            tilt_dir: 0.0,
+            color: [0.16, 0.28, 0.20],
+            species: conifer as u16,
+        };
+        let sm = build(&[spruce], &table, Detail::Near);
+        let mut low_reach = 0.0f32;
+        let mut high_reach = 0.0f32;
+        let (mut sun_r, mut sun_b, mut sun_n) = (0.0f32, 0.0f32, 0usize);
+        let (mut und_r, mut und_b, mut und_n) = (0.0f32, 0.0f32, 0usize);
+        for ((p, n), c) in sm.positions.iter().zip(&sm.normals).zip(&sm.colors) {
+            let rad = p[0].hypot(p[2]);
+            if p[1] > spruce.height * 0.10 && p[1] < spruce.height * 0.42 {
+                low_reach = low_reach.max(rad);
+            } else if p[1] > spruce.height * 0.78 {
+                high_reach = high_reach.max(rad);
+            }
+            if c[3] < 0.99 {
+                if n[1] > 0.70 {
+                    sun_r += c[0];
+                    sun_b += c[2];
+                    sun_n += 1;
+                } else if n[1] < -0.50 {
+                    und_r += c[0];
+                    und_b += c[2];
+                    und_n += 1;
+                }
+            }
+        }
+        assert!(
+            low_reach > spruce.height * 0.34,
+            "alpine conifer lower whorls should be full and broad (got {low_reach:.2} m)"
+        );
+        assert!(
+            low_reach > high_reach * 1.9,
+            "conifer should taper cleanly toward spire ({low_reach:.2} m low vs {high_reach:.2} m high)"
+        );
+        assert!(sun_n > 0 && und_n > 0);
+        let sun_rb = (sun_r / sun_n as f32) / (sun_b / sun_n as f32).max(1e-4);
+        let und_rb = (und_r / und_n as f32) / (und_b / und_n as f32).max(1e-4);
+        assert!(
+            sun_rb > und_rb * 1.45,
+            "conifer sunlit upper foliage (R/B={sun_rb:.2}) should contrast sharply with cool pine-blue undersides (R/B={und_rb:.2})"
+        );
+        assert!(
+            und_b / und_n as f32 > und_r / und_n as f32 * 1.5,
+            "conifer undersides should carry deep cool pine-blue shade"
+        );
     }
 }

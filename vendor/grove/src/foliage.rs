@@ -268,23 +268,28 @@ pub fn leaves(sites: &[LeafSite], r: &LeafRecipe, detail: f32, seed: u32) -> Mes
             let sway = (site.sway + r.sway).clamp(0.0, 1.0);
             // Addressed per-leaf painterly tint: warm sunlit tips, slightly cooler shaded bases.
             let leaf_u = (hash(seed, site.key, 0x434F_4C00 ^ i) as f32 / u32::MAX as f32) * 2.0 - 1.0;
-            let warm = cluster_u * 0.045 + leaf_u * 0.035;
-            let val = 1.0 + cluster_u * 0.035 + leaf_u * 0.040;
+            let puff_u = hash(seed, site.key, 0x5055_4646 ^ i) as f32 / u32::MAX as f32;
+            // Subtle deterministic radial puff so clusters form lush cloud-like volumes
+            // rather than tight star-bursts from a single point.
+            let puff_dist = len * 0.26 * puff_u.sqrt();
+            let leaf_origin = add(site.position, scale(axis, puff_dist));
+            let warm = cluster_u * 0.065 + leaf_u * 0.045;
+            let val = 1.0 + cluster_u * 0.045 + leaf_u * 0.045;
             let c0 = [
-                (r.color[0] * (val - warm * 0.35)).clamp(0.0, 1.0),
+                (r.color[0] * (val - warm * 0.45)).clamp(0.0, 1.0),
                 (r.color[1] * (val + warm * 0.10)).clamp(0.0, 1.0),
-                (r.color[2] * (val - warm * 0.20)).clamp(0.0, 1.0),
+                (r.color[2] * (val - warm * 0.15)).clamp(0.0, 1.0),
                 r.color[3],
             ];
             let c1 = [
-                (r.color_tip[0] * (val + warm * 0.65)).clamp(0.0, 1.0),
-                (r.color_tip[1] * (val + warm * 0.35)).clamp(0.0, 1.0),
-                (r.color_tip[2] * (val - warm * 0.45)).clamp(0.0, 1.0),
+                (r.color_tip[0] * (val + warm * 0.75)).clamp(0.0, 1.0),
+                (r.color_tip[1] * (val + warm * 0.40)).clamp(0.0, 1.0),
+                (r.color_tip[2] * (val - warm * 0.50)).clamp(0.0, 1.0),
                 r.color_tip[3],
             ];
             leaf_card(
                 &mut m,
-                site.position,
+                leaf_origin,
                 axis,
                 flat,
                 up,
@@ -396,14 +401,20 @@ fn leaf_card(
     }
 }
 
-/// Bake volumetric canopy-depth ambient occlusion into foliage vertex colours.
+/// Bake volumetric canopy-depth ambient occlusion and painterly sun/shade lighting
+/// into foliage vertex colours.
 ///
-/// Interior and lower-inner crown vertices darken to `~0.52..0.68`, while
-/// sun-exposed outer crown tips stay bright near `1.0`. When `textured_cutout`
-/// is true (procedural botanical albedo already carries the pigment), vertex
-/// RGB encodes the AO + subtle seasonal sun-warmth directly so albedo is not
-/// squared; otherwise it modulates the existing vertex RGB.
+/// Interior and lower-inner crown vertices darken to `~0.52..0.68` with cool-emerald
+/// shade, while sun-exposed outer crown tops lift with warm golden-amber/lime light
+/// (`+0.18` warm lift) so every tree reads with instant 3D volume even from afar.
 pub fn apply_canopy_ao(mesh: &mut MeshData, autumn: f32, textured_cutout: bool) {
+    apply_canopy_ao_ex(mesh, autumn, textured_cutout, false);
+}
+
+/// Extended painterly canopy lighting pass with evergreen/conifer pine-blue underside
+/// shading when `evergreen` is true, or warm-golden vs cool-emerald broadleaf shading
+/// when `evergreen` is false.
+pub fn apply_canopy_ao_ex(mesh: &mut MeshData, autumn: f32, textured_cutout: bool, evergreen: bool) {
     if mesh.positions.is_empty() {
         return;
     }
@@ -445,24 +456,39 @@ pub fn apply_canopy_ao(mesh: &mut MeshData, autumn: f32, textured_cutout: bool) 
         let blade_ao = 0.94 + 0.06 * uv[1];
         let ao = (crown_ao * blade_ao).clamp(0.52, 1.0);
 
-        // Per-cluster painterly tint + warm sunlit tips + deeper cool-emerald interior shade.
+        // Per-cluster painterly tint + warm sunlit golden-amber/lime outer crown tops
+        // (+0.18 warm lift) contrasting against deeper cool-emerald or cool pine-blue undersides.
         let branch_id = mesh.uv2.get(k).copied().map(crate::grow::branch_from_uv).unwrap_or(0);
         let leaf_idx = (k / VERTS_PER_LEAF) as u32;
         let cluster_var = (hash(0x4341_4E4F, branch_id, 0x5449_4E54) as f32 / u32::MAX as f32) * 2.0 - 1.0;
         let leaf_var = (hash(0x4C45_4146, branch_id, leaf_idx) as f32 / u32::MAX as f32) * 2.0 - 1.0;
-        let sun_tip = (exposure * (0.65 + 0.35 * sky) * (0.60 + 0.40 * uv[1])).powf(1.5);
-        let deep_shade = (1.0 - exposure).powf(1.3);
-        let tint_r = 1.0 + 0.048 * sun_tip - 0.058 * deep_shade + 0.042 * cluster_var + 0.022 * leaf_var;
-        let tint_g = 1.0 + 0.026 * sun_tip + 0.016 * deep_shade + 0.018 * cluster_var + 0.018 * leaf_var;
-        let tint_b = 1.0 - 0.048 * sun_tip + 0.032 * deep_shade - 0.028 * cluster_var - 0.012 * leaf_var;
+        let sun_tip = (exposure * (0.55 + 0.45 * sky) * (0.55 + 0.45 * uv[1])).powf(1.4);
+        let deep_shade = ((1.0 - exposure) * 0.72 + (1.0 - sky) * 0.28).powf(1.2);
+        let shade_dim = 1.0 - 0.14 * deep_shade;
+
+        let (tint_r, tint_g, tint_b) = if evergreen {
+            // Alpine conifers: warm sunlit golden-olive upper tips vs cool deep pine-blue undersides.
+            (
+                (1.0 + 0.16 * sun_tip - 0.16 * deep_shade + 0.040 * cluster_var + 0.022 * leaf_var) * shade_dim,
+                (1.0 + 0.10 * sun_tip + 0.01 * deep_shade + 0.020 * cluster_var + 0.016 * leaf_var) * shade_dim,
+                (1.0 - 0.10 * sun_tip + 0.18 * deep_shade - 0.025 * cluster_var - 0.012 * leaf_var) * shade_dim,
+            )
+        } else {
+            // Broadleaf / Hero Oaks: +0.18 warm golden-amber/lime tops vs cool-emerald undersides.
+            (
+                (1.0 + 0.18 * sun_tip - 0.16 * deep_shade + 0.048 * cluster_var + 0.024 * leaf_var) * shade_dim,
+                (1.0 + 0.12 * sun_tip + 0.05 * deep_shade + 0.022 * cluster_var + 0.018 * leaf_var) * shade_dim,
+                (1.0 - 0.14 * sun_tip + 0.12 * deep_shade - 0.032 * cluster_var - 0.014 * leaf_var) * shade_dim,
+            )
+        };
 
         let alpha = mesh.colors[k][3];
         if textured_cutout {
-            // Subtle warm golden lift on sunlit outer tips and as autumn progresses,
-            // plus deeper cool interior shade without squaring the botanical albedo.
-            let r = (ao * tint_r * (1.0 + 0.04 * autumn)).clamp(0.48, 1.0);
-            let g = (ao * tint_g * (1.0 - 0.02 * autumn)).clamp(0.48, 1.0);
-            let b = (ao * tint_b * (1.0 - 0.07 * autumn)).clamp(0.46, 1.0);
+            // Warm golden lift on sunlit outer crown tops + deeper cool shaded undersides
+            // without squaring the botanical albedo.
+            let r = (ao * tint_r * (1.0 + 0.06 * autumn)).clamp(0.49, 1.0);
+            let g = (ao * tint_g * (1.0 - 0.02 * autumn)).clamp(0.51, 1.0);
+            let b = (ao * tint_b * (1.0 - 0.08 * autumn)).clamp(0.49, 1.0);
             mesh.colors[k] = [r, g, b, alpha];
         } else {
             let c = mesh.colors[k];

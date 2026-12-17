@@ -155,6 +155,66 @@ pub fn parse_model_json(value: &serde_json::Value) -> Result<Model, String> {
                         node.seed = m.clamp(1, 64) as u32;
                     }
                 }
+                "buttress" => {
+                    if !obj.contains_key("w") {
+                        node.w = 1.1;
+                    }
+                    if !obj.contains_key("h") {
+                        node.h = 4.0;
+                    }
+                    if !obj.contains_key("d") {
+                        node.d = 1.2;
+                    }
+                    if let Some(t) = obj.get("taper").and_then(serde_json::Value::as_f64) {
+                        node.r2 = if t <= 0.0 { -1.0 } else { t as f32 };
+                    }
+                    // Clear generic SDF taper modifier so buttress stays on the exact analytic path.
+                    node.taper = 0.0;
+                }
+                "banner" => {
+                    if !obj.contains_key("w") {
+                        node.w = 0.9;
+                    }
+                    if !obj.contains_key("h") {
+                        node.h = 2.4;
+                    }
+                    if !obj.contains_key("d") {
+                        node.d = 0.06;
+                    }
+                    if let Some(wv) = obj.get("wave").and_then(serde_json::Value::as_f64) {
+                        node.r2 = if wv <= 0.0 { -1.0 } else { wv as f32 };
+                    }
+                }
+                "dormer" => {
+                    if !obj.contains_key("w") {
+                        node.w = 1.2;
+                    }
+                    if !obj.contains_key("h") {
+                        node.h = 1.6;
+                    }
+                    if !obj.contains_key("d") {
+                        node.d = 1.3;
+                    }
+                }
+                "ruin_arch" => {
+                    if !obj.contains_key("w") {
+                        node.w = 3.2;
+                    }
+                    if !obj.contains_key("h") {
+                        node.h = 4.0;
+                    }
+                    if !obj.contains_key("d") {
+                        node.d = 0.9;
+                    }
+                    if let Some(s) = obj.get("span").and_then(serde_json::Value::as_f64) {
+                        node.r2 = (s as f32).max(0.0);
+                    }
+                    if let Some(f) = obj.get("fracture").and_then(serde_json::Value::as_u64) {
+                        node.seed = (f as u32).max(1);
+                    } else if node.seed == 0 {
+                        node.seed = 1;
+                    }
+                }
                 _ => {}
             }
         }
@@ -996,6 +1056,18 @@ fn node_shape_arch(n: &Node) -> Shape {
         other => other,
     };
     let uses_size = prim == "box" || prim == "ellipsoid" || crate::arch::is_arch_prim(prim);
+    let (r2, taper) = if prim == "buttress" {
+        let enc = if n.r2 != 0.0 {
+            n.r2
+        } else if n.taper != 0.0 {
+            n.taper
+        } else {
+            0.0
+        };
+        (enc, 0.0)
+    } else {
+        (n.r2, n.taper)
+    };
     Shape::Prim(Prim {
         prim: prim.to_string(),
         at,
@@ -1005,7 +1077,7 @@ fn node_shape_arch(n: &Node) -> Shape {
         r: n.r,
         size: uses_size.then_some([n.w, n.h, n.d]),
         h: n.h,
-        r2: n.r2,
+        r2,
         rounded: n.round,
         axis: n.axis.clone(),
         shell: n.shell,
@@ -1014,7 +1086,7 @@ fn node_shape_arch(n: &Node) -> Shape {
         displace_amp: n.displace_amp,
         displace_scale: n.displace_scale,
         seed: n.seed,
-        taper: n.taper,
+        taper,
         twist: n.twist,
     })
 }
@@ -1307,5 +1379,73 @@ mod tests {
         .unwrap();
         let built = build(&model).expect("manifest Model with gable + cut builds");
         assert!(built.triangles() > 20);
+    }
+
+    #[test]
+    fn chisel_2_0_primitives_build_from_json_with_valid_uvs_normals_flex_and_glb() {
+        let keep_json = r#"{
+            "name": "elderglen_keep_v2",
+            "nodes": [
+                { "prim": "buttress", "part": 0, "w": 1.2, "h": 4.6, "d": 1.3, "taper": 0.6, "x": -2.4, "y": 2.3, "z": 2.2 },
+                { "prim": "ruin_arch", "part": 0, "w": 3.6, "h": 4.4, "d": 0.9, "span": 2.1, "fracture": 7, "x": 3.8, "y": 2.2 },
+                { "prim": "dormer", "part": 1, "w": 1.3, "h": 1.7, "d": 1.3, "y": 4.2, "z": 1.8 },
+                { "prim": "banner", "part": 2, "w": 0.95, "h": 2.6, "d": 0.06, "wave": 0.14, "y": 3.1, "z": 2.6 },
+                { "prim": "gable", "part": 1, "w": 5.0, "h": 2.2, "d": 4.5, "overhang": 0.4, "y": 5.5 },
+                { "prim": "mullion", "part": 1, "w": 1.1, "h": 1.5, "d": 0.26, "cols": 2, "rows": 3, "sill": true, "y": 2.4, "z": 2.3 }
+            ],
+            "materials": [
+                { "name": "ancient_stone", "preset": "ashlar", "weathering": 0.9, "moss": 0.3 },
+                { "name": "roof_and_trim", "preset": "oak", "weathering": 0.6 },
+                { "name": "heraldic_cloth", "preset": "linen", "color": [0.72, 0.14, 0.16, 1.0], "weathering": 0.4 }
+            ]
+        }"#;
+        let built = build_str(keep_json).expect("Chisel 2.0 keep model builds");
+        assert_eq!(built.parts.len(), 3);
+        for part in &built.parts {
+            let m = &part.mesh;
+            assert!(!m.positions.is_empty(), "{} non-empty", part.name);
+            assert_eq!(m.normals.len(), m.positions.len());
+            assert_eq!(m.uvs.len(), m.positions.len());
+            assert_eq!(m.tangents.len(), m.positions.len());
+            assert_eq!(m.colors.len(), m.positions.len());
+            assert!(!m.indices.is_empty() && m.indices.len() % 3 == 0);
+            for p in &m.positions {
+                assert!(p.iter().all(|v| v.is_finite()));
+            }
+            for n in &m.normals {
+                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                assert!(n.iter().all(|v| v.is_finite()) && (len - 1.0).abs() < 1e-2);
+            }
+            for uv in &m.uvs {
+                assert!(uv.iter().all(|v| v.is_finite()));
+            }
+            for c in &m.colors {
+                assert!(c.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+            }
+        }
+
+        // Verify banner preserves vertex-alpha wind-flex gradient after welding + AO bake.
+        let banner_mesh = &built.parts[2].mesh;
+        let max_a = banner_mesh.colors.iter().map(|c| c[3]).fold(0.0f32, f32::max);
+        let min_a = banner_mesh.colors.iter().map(|c| c[3]).fold(1.0f32, f32::min);
+        assert!(max_a > 0.99, "banner crossbar stays rigid: {max_a}");
+        assert!(min_a < 0.20, "banner pennant tips keep wind flex: {min_a}");
+
+        // Verify boolean SDF cut works on new primitives too.
+        let cut_ruin = build_str(
+            r#"{
+                "name": "cut_buttress",
+                "nodes": [
+                    { "prim": "buttress", "w": 1.2, "h": 3.6, "d": 1.2, "taper": 0.5, "y": 1.8 },
+                    { "prim": "box", "mode": "cut", "w": 2.0, "h": 0.6, "d": 0.6, "y": 1.5, "z": 0.4 }
+                ],
+                "materials": [{ "name": "stone", "preset": "ashlar", "resolution": 24 }]
+            }"#,
+        )
+        .expect("buttress with boolean cut builds");
+        assert!(cut_ruin.triangles() > 20);
+
+        let glb = export_glb(&built).expect("exports GLB");
+        assert_eq!(&glb[0..4], b"glTF");
     }
 }

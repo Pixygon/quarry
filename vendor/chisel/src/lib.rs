@@ -250,6 +250,10 @@ fn eval_prim(pr: &Prim, p: [f32; 3]) -> f32 {
         "arch" | "pointed_arch" => arch::eval_arch(&arch::ArchSpec::from_prim(pr), p) - bev,
         "mullion" => arch::eval_mullion(&arch::MullionSpec::from_prim(pr), p) - bev,
         "battlement" => arch::eval_battlement(&arch::BattlementSpec::from_prim(pr), p) - bev,
+        "buttress" => arch::eval_buttress(&arch::ButtressSpec::from_prim(pr), p) - bev,
+        "banner" => arch::eval_banner(&arch::BannerSpec::from_prim(pr), p) - bev,
+        "dormer" => arch::eval_dormer(&arch::DormerSpec::from_prim(pr), p) - bev,
+        "ruin_arch" => arch::eval_ruin_arch(&arch::RuinArchSpec::from_prim(pr), p) - bev,
         _ => return f32::INFINITY,
     };
 
@@ -1087,7 +1091,7 @@ fn split_sharp_creases(m: &mut MeshData, shape: &Shape, cell: f32, crease_deg: f
 /// they must be.
 fn weld(m: &mut MeshData) {
     use std::collections::HashMap;
-    let key = |i: usize| -> [u32; 12] {
+    let key = |i: usize| -> [u32; 13] {
         let q = |v: f32, scale: f32| (v * scale).round() as i32 as u32;
         let p = m.positions[i];
         let n = m.normals[i];
@@ -1107,9 +1111,10 @@ fn weld(m: &mut MeshData) {
             q(t[3], 1.0),
             q(c[0], 1e3),
             q(c[1], 1e3),
+            q(c[3], 1e3),
         ]
     };
-    let mut seen: HashMap<[u32; 12], u32> = HashMap::with_capacity(m.positions.len());
+    let mut seen: HashMap<[u32; 13], u32> = HashMap::with_capacity(m.positions.len());
     let mut remap = vec![0u32; m.positions.len()];
     let (mut positions, mut normals, mut uvs, mut tangents, mut colors) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -1146,6 +1151,10 @@ fn shape_bounds(shape: &Shape) -> ([f32; 3], [f32; 3]) {
                 "arch" | "pointed_arch" => arch::ArchSpec::from_prim(p).half_extents(),
                 "mullion" => arch::MullionSpec::from_prim(p).half_extents(),
                 "battlement" => arch::BattlementSpec::from_prim(p).half_extents(),
+                "buttress" => arch::ButtressSpec::from_prim(p).half_extents(),
+                "banner" => arch::BannerSpec::from_prim(p).half_extents(),
+                "dormer" => arch::DormerSpec::from_prim(p).half_extents(),
+                "ruin_arch" => arch::RuinArchSpec::from_prim(p).half_extents(),
                 _ => [p.r; 3],
             };
             let pad = p.bevel.max(0.0)

@@ -4,9 +4,23 @@ All notable changes to **Quarry**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.19.0] — 2026-12-16
+## [0.20.0] — 2026-12-17
 
-_New architectural shapes: gable roofs, archways, window frames and battlements_
+_New buttress, banner, dormer and ruined-arch shapes, plus more detailed gable roofs and window frames_
+
+### Added
+- Buttresses: a new architectural shape for flared, Gothic-style stone supports, with a wide base, a mid-height ledge and a sloped cap. Width, height, depth and taper are adjustable.
+- Banners: a new shape for medieval swallowtail pennants hanging from a crossbar, with an adjustable wind wave. The cloth carries per-vertex flex values that can drive wind animation.
+- Dormers: a new shape for attic dormers with a small gabled roof, a recessed window with crossbars and a projecting sill.
+- Ruined arches: a new shape for weathered stone viaduct or aqueduct arches, with a broken, stepped top edge that varies with the seed.
+
+### Improved
+- Gable roofs with an overhang now have bargeboards along the front and back edges and a ridge cap along the roofline.
+- Window frames have more depth, with a header hood, a deeper default recess and a larger sill with a support ledge underneath. Their overall bounds are larger as a result, so check windows that are placed in tight spaces.
+
+Codex impact: none
+
+## [0.19.0] — 2026-12-16
 
 ### Added
 - Models can now include pitched gable roofs with adjustable overhanging eaves, using the new `gable` shape.

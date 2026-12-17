@@ -46,6 +46,13 @@ pub fn mesh_prim(p: &Prim, detail: u32) -> Option<MeshData> {
         }
         "mullion" => crate::arch::mesh_mullion(&crate::arch::MullionSpec::from_prim(p)),
         "battlement" => crate::arch::mesh_battlement(&crate::arch::BattlementSpec::from_prim(p)),
+        "buttress" => crate::arch::mesh_buttress(&crate::arch::ButtressSpec::from_prim(p)),
+        "banner" => crate::arch::mesh_banner(&crate::arch::BannerSpec::from_prim(p)),
+        "dormer" => crate::arch::mesh_dormer(&crate::arch::DormerSpec::from_prim(p)),
+        "ruin_arch" => crate::arch::mesh_ruin_arch(
+            &crate::arch::RuinArchSpec::from_prim(p),
+            detail.round() as u32,
+        ),
         _ => return None,
     };
     place(&mut m, p);

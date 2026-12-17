@@ -70,7 +70,7 @@ use chisel::model::{Built, BuiltPart};
 use chisel::MeshData;
 
 use crate::clock::{Clock, Phase, Stage};
-use crate::foliage::{apply_canopy_ao, bake_foliage, leaves, LeafRecipe, LeafSite};
+use crate::foliage::{apply_canopy_ao_ex, bake_foliage, leaves, LeafRecipe, LeafSite};
 use crate::rand::{child_key, unit, Rnd};
 
 // ── Addresses ───────────────────────────────────────────────────────────────
@@ -265,6 +265,206 @@ impl Default for Species {
             emissive: 0.0,
             lods: vec![0.5, 0.25],
             leaves: None,
+        }
+    }
+}
+
+impl Species {
+    /// Grove 2.0 Hero Broadleaf / Sacred Oak (~18–22 m tall): asymmetric wind-swept
+    /// trunk curve, wide spreading primary boughs, flared buttress roots, and lush
+    /// cloud-like layered lobed foliage with warm golden-lime sunlit crown tops.
+    pub fn sacred_oak() -> Self {
+        Self {
+            name: "sacred_oak".into(),
+            height: 7.5,
+            trunk_radius: 0.72,
+            levels: 3,
+            branches: vec![3, 2, 1],
+            forks: vec![4, 3, 2],
+            curve: vec![22.0, 26.0, 28.0],
+            trunk_curve: 14.0,
+            lean: 5.5,
+            angle: vec![48.0, 44.0, 42.0],
+            length: vec![0.74, 0.62, 0.50],
+            taper: 0.58,
+            child_radius: 0.56,
+            gravity: 0.10,
+            wobble: 0.22,
+            sprout_from: 0.58,
+            spire: 0.0,
+            sides: 10,
+            segments: 7,
+            flare: 1.05,
+            roots: 6,
+            sway: 0.45,
+            color: [0.30, 0.23, 0.16, 1.0],
+            leaves: Some(LeafRecipe {
+                per_tip: 10,
+                along: 0.68,
+                along_count: 5,
+                depth: 2,
+                length: 0.72,
+                width: 0.52,
+                fold: 0.06,
+                spread: 70.0,
+                droop: 0.24,
+                jitter: 0.32,
+                color: [0.14, 0.34, 0.13, 1.0],
+                color_tip: [0.56, 0.74, 0.22, 1.0],
+                color_autumn: [0.88, 0.56, 0.12, 1.0],
+                shape: "lobed".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// Grove 2.0 Monumental World-Tree (total height ~50–58 m): cathedral-scale
+    /// buttressed roots, asymmetric wind-swept ancient trunk, spreading primary
+    /// boughs, and sweeping golden-amber/lime cloud canopy tuned to stay within
+    /// a clean real-time vertex budget on horizon ridges.
+    pub fn world_tree() -> Self {
+        Self {
+            name: "world_tree".into(),
+            height: 23.0,
+            trunk_radius: 3.1,
+            levels: 3,
+            branches: vec![4, 2, 1],
+            forks: vec![4, 3, 2],
+            curve: vec![20.0, 26.0, 24.0],
+            trunk_curve: 16.0,
+            lean: 4.5,
+            angle: vec![50.0, 44.0, 40.0],
+            length: vec![0.72, 0.60, 0.48],
+            taper: 0.56,
+            child_radius: 0.58,
+            gravity: 0.08,
+            wobble: 0.18,
+            sprout_from: 0.54,
+            spire: 0.0,
+            sides: 9,
+            segments: 7,
+            flare: 1.35,
+            roots: 7,
+            sway: 0.28,
+            color: [0.34, 0.26, 0.18, 1.0],
+            leaves: Some(LeafRecipe {
+                per_tip: 8,
+                along: 0.62,
+                along_count: 4,
+                depth: 2,
+                length: 2.35,
+                width: 1.75,
+                fold: 0.18,
+                spread: 74.0,
+                droop: 0.22,
+                jitter: 0.30,
+                color: [0.44, 0.50, 0.14, 1.0],
+                color_tip: [0.96, 0.78, 0.24, 1.0],
+                color_autumn: [0.98, 0.62, 0.14, 1.0],
+                shape: "lobed".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// Grove 2.0 Alpine Spruce (~22–26 m tall): sturdy buttressed trunk, lush
+    /// gracefully drooping tiered bough whorls, and needle foliage with warm
+    /// sunlit upper boughs and cool deep pine-blue undersides.
+    pub fn alpine_spruce() -> Self {
+        Self {
+            name: "alpine_spruce".into(),
+            height: 23.0,
+            trunk_radius: 0.62,
+            levels: 2,
+            branches: vec![30, 5],
+            forks: vec![0, 2],
+            curve: vec![12.0, 16.0],
+            trunk_curve: 3.5,
+            lean: 1.5,
+            angle: vec![78.0, 42.0],
+            length: vec![0.34, 0.42],
+            taper: 0.18,
+            child_radius: 0.42,
+            gravity: 0.18,
+            wobble: 0.12,
+            sprout_from: 0.16,
+            spire: 0.84,
+            sides: 8,
+            segments: 8,
+            flare: 0.85,
+            roots: 5,
+            sway: 0.35,
+            evergreen: true,
+            color: [0.24, 0.17, 0.12, 1.0],
+            leaves: Some(LeafRecipe {
+                per_tip: 8,
+                along: 0.82,
+                along_count: 5,
+                depth: 2,
+                length: 0.68,
+                width: 0.28,
+                fold: 0.04,
+                spread: 58.0,
+                droop: 0.30,
+                jitter: 0.26,
+                color: [0.09, 0.24, 0.20, 1.0],
+                color_tip: [0.28, 0.46, 0.24, 1.0],
+                color_autumn: [0.26, 0.42, 0.22, 1.0],
+                shape: "needle".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// Grove 2.0 Alpine Fir (~26–30 m tall): tall sculptural alpine conifer with
+    /// dense drooping tiered whorls and cool blue-spruce shadowed undersides.
+    pub fn alpine_fir() -> Self {
+        Self {
+            name: "alpine_fir".into(),
+            height: 27.0,
+            trunk_radius: 0.68,
+            levels: 2,
+            branches: vec![35, 5],
+            forks: vec![0, 2],
+            curve: vec![10.0, 14.0],
+            trunk_curve: 2.5,
+            lean: 1.0,
+            angle: vec![76.0, 40.0],
+            length: vec![0.30, 0.40],
+            taper: 0.15,
+            child_radius: 0.40,
+            gravity: 0.22,
+            wobble: 0.10,
+            sprout_from: 0.14,
+            spire: 0.88,
+            sides: 8,
+            segments: 8,
+            flare: 0.80,
+            roots: 5,
+            sway: 0.32,
+            evergreen: true,
+            color: [0.22, 0.16, 0.12, 1.0],
+            leaves: Some(LeafRecipe {
+                per_tip: 8,
+                along: 0.84,
+                along_count: 5,
+                depth: 2,
+                length: 0.66,
+                width: 0.26,
+                fold: 0.04,
+                spread: 56.0,
+                droop: 0.34,
+                jitter: 0.24,
+                color: [0.08, 0.22, 0.24, 1.0],
+                color_tip: [0.24, 0.42, 0.28, 1.0],
+                color_autumn: [0.22, 0.38, 0.26, 1.0],
+                shape: "needle".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
         }
     }
 }
@@ -702,7 +902,9 @@ fn grow_branch(
     // One bend plane per branch: a fixed perpendicular axis, a fixed sign, so
     // the branch draws an arc. The magnitude eases in (stiff near the base).
     let bend_axis = rotate(perp(d), d, rnd.at(SLOT_BEND_AXIS) * std::f32::consts::TAU);
+    let bend_cross = norm(cross(d, bend_axis));
     let bend_total = (curve_deg + gnarl).to_radians() * if rnd.at(SLOT_BEND_SIGN) < 0.5 { -1.0 } else { 1.0 };
+    let is_conifer_bough = level >= 1 && s.spire >= 0.4;
     // The wander is spread over the whole branch, so the same branch meshed
     // with six segments or with sixty wanders the same amount.
     let wander = s.wobble * 1.2 / segs as f32;
@@ -721,10 +923,34 @@ fn grow_branch(
         }
         // The arc, then droop (or lift) a little each step, then the wander.
         if bend_total != 0.0 {
-            let ease = 0.5 + t; // more bend towards the tip
-            d = norm(rotate(d, bend_axis, bend_total / segs as f32 * ease));
+            if level == 0 && !withered && curve_deg.abs() > 0.0 {
+                // Asymmetric wind-swept S-curve along the trunk: leans into the
+                // prevailing breeze through mid-bole, then gently counter-sweeps
+                // as the crown opens.
+                let primary = 0.55 + 0.90 * t;
+                let cross_s = 0.28 * (t * std::f32::consts::TAU).sin();
+                d = norm(rotate(d, bend_axis, bend_total / segs as f32 * primary));
+                d = norm(rotate(d, bend_cross, bend_total / segs as f32 * cross_s));
+            } else {
+                let ease = 0.5 + t; // more bend towards the tip
+                d = norm(rotate(d, bend_axis, bend_total / segs as f32 * ease));
+            }
         }
-        d = norm(add(d, [0.0, -(s.gravity + sag) * step, 0.0]));
+        // Keep gravity scale-invariant for monumental trees (> 8 m) so a 50 m
+        // World-Tree keeps graceful bough proportions instead of folding into the earth.
+        let grav_scale = (8.0 / s.height.max(8.0)).clamp(0.12, 1.0);
+        let eff_step = step * grav_scale;
+        let grav = if level == 0 && (s.spire >= 0.4 || s.height >= 12.0) {
+            // Tall trunks and conifer spires grow phototropically upward; gravity droops limbs.
+            sag * eff_step
+        } else if is_conifer_bough && s.gravity > 0.0 && t > 0.62 {
+            // Gracefully drooping alpine conifer boughs sweep slightly upward at their outer tips.
+            let lift = ((t - 0.62) / 0.38).clamp(0.0, 1.0);
+            (s.gravity * (1.0 - 1.95 * lift) + sag) * eff_step
+        } else {
+            (s.gravity + sag) * eff_step
+        };
+        d = norm(add(d, [0.0, -grav, 0.0]));
         if s.wobble > 0.0 {
             let axis = perp(d);
             let a = rnd.noise(SLOT_WANDER_A, WANDER_CONTROLS, t) * wander;
@@ -831,19 +1057,56 @@ fn potential(s: &Species, seed: u32, withered: bool, segments: u32) -> Vec<Branc
             }
             // Laterals: along the parent between `sprout_from` and just below
             // the tip, and each emerges when the parent has grown past it.
+            // Alpine conifers (`spire >= 0.4` on level 1 with >= 6 laterals) group
+            // their primary boughs into staggered 360° tiered whorls instead of
+            // sparse single sticks along the trunk.
+            let use_whorls = level == 1 && s.spire >= 0.4 && n_lateral >= 6;
+            let per_whorl = if n_lateral >= 20 { 5 } else { 4 };
+            let n_whorls = if use_whorls {
+                (n_lateral + per_whorl - 1) / per_whorl
+            } else {
+                1
+            };
             for c in 0..n_lateral {
                 let key = child_key(pkey, KIND_LATERAL, c);
                 let rnd = Rnd::new(seed, key);
                 let b = &out[pi];
-                let t = s.sprout_from + (0.9 - s.sprout_from) * (c as f32 + 0.5) / n_lateral as f32;
+                let (t, around) = if use_whorls {
+                    let w_idx = c / per_whorl;
+                    let slot_in_w = c % per_whorl;
+                    let in_this_whorl = if w_idx + 1 == n_whorls {
+                        let rem = n_lateral % per_whorl;
+                        if rem == 0 { per_whorl } else { rem }
+                    } else {
+                        per_whorl
+                    };
+                    let wf = (w_idx as f32 + 0.35) / n_whorls as f32;
+                    let t_base = s.sprout_from + (0.92 - s.sprout_from) * wf;
+                    let t_jit = (t_base + rnd.signed(SLOT_SPREAD) * 0.012).clamp(s.sprout_from, 0.94);
+                    // Golden-angle stagger per tier so bough whorls interlock naturally.
+                    let ang = phase
+                        + w_idx as f32 * 2.399_96
+                        + std::f32::consts::TAU * slot_in_w as f32 / in_this_whorl as f32
+                        + rnd.signed(SLOT_AROUND) * 0.22;
+                    (t_jit, ang)
+                } else {
+                    let t = s.sprout_from + (0.9 - s.sprout_from) * (c as f32 + 0.5) / n_lateral as f32;
+                    let around = phase
+                        + 1.9
+                        + std::f32::consts::TAU * c as f32 / n_lateral as f32
+                        + rnd.signed(SLOT_AROUND) * 0.4;
+                    (t, around)
+                };
                 let (p, d, rad, sw) = sample(b, t);
                 let wind = sample_wind(b, t);
-                let around = phase
-                    + 1.9
-                    + std::f32::consts::TAU * c as f32 / n_lateral as f32
-                    + rnd.signed(SLOT_AROUND) * 0.4;
                 let side = rotate(perp(d), d, around);
-                let spread = angle * (1.1 + 0.3 * rnd.at(SLOT_SPREAD));
+                let spread = if use_whorls {
+                    // Lower conifer boughs spread wide; upper spire whorls angle slightly higher.
+                    let up_f = ((t - s.sprout_from) / (0.92 - s.sprout_from).max(1e-3)).clamp(0.0, 1.0);
+                    angle * (1.06 - 0.26 * up_f + 0.14 * rnd.at(SLOT_SPREAD))
+                } else {
+                    angle * (1.1 + 0.3 * rnd.at(SLOT_SPREAD))
+                };
                 let cdir = norm(add(scale(d, spread.cos()), scale(side, spread.sin())));
                 let up = ((t - s.sprout_from) / (0.9 - s.sprout_from).max(1e-3)).clamp(0.0, 1.0);
                 let clen = parent_len * len_frac * (0.6 + 0.3 * rnd.at(SLOT_LENGTH)) * (1.0 - s.spire.clamp(0.0, 0.97) * up);
@@ -1166,6 +1429,8 @@ struct RootButtress {
     amp_phase: f32,
     /// How far below `y = 0` the flared root buttresses plunge into sloped terrain (metres).
     skirt_depth: f32,
+    /// Upper trunk parameter where the buttress root flare blends into the bole (0.18 normal, up to 0.26 monumental).
+    zone_top: f32,
 }
 
 impl RootButtress {
@@ -1179,7 +1444,15 @@ impl RootButtress {
         } else {
             3 + (rnd.at(SLOT_ROOT_COUNT) * 5.0).floor().min(4.0) as u32
         };
-        let skirt_depth = (0.45 * (s.height / 6.0).clamp(0.45, 1.45) * (0.35 + 0.65 * maturity)).clamp(0.18, 0.65);
+        let maturity_s = 0.35 + 0.65 * maturity;
+        let skirt_depth = if s.height <= 12.0 {
+            (0.45 * (s.height / 6.0).clamp(0.45, 1.45) * maturity_s).clamp(0.18, 0.65)
+        } else {
+            // Monumental World-Trees plunge deep cathedral buttresses into mountain ridges.
+            (0.65 + (s.height - 12.0) * 0.065).min(3.5) * maturity_s
+        };
+        let monumental = ((s.height - 12.0) / 24.0).clamp(0.0, 1.0);
+        let zone_top = 0.18 + 0.08 * monumental;
         Some(Self {
             flare: s.flare * (0.40 + 0.60 * maturity),
             lobes: k as f32,
@@ -1187,16 +1460,17 @@ impl RootButtress {
             warp_phase: rnd.at(SLOT_ROOT_WARP) * std::f32::consts::TAU,
             amp_phase: rnd.at(SLOT_ROOT_AMP) * std::f32::consts::TAU,
             skirt_depth,
+            zone_top,
         })
     }
 
     /// Returns `(radius_multiplier, flute_ao)` at trunk parameter `t` and azimuth `theta`.
     /// Negative `t` extends the flared buttresses below `y = 0` so trees seat cleanly into slopes.
     fn eval(&self, t: f32, theta: f32) -> (f32, f32) {
-        if t >= 0.18 || self.flare <= 0.0 {
+        if t >= self.zone_top || self.flare <= 0.0 {
             return (1.0, 1.0);
         }
-        let f = ((0.18 - t) / 0.18).clamp(0.0, 1.38);
+        let f = ((self.zone_top - t) / self.zone_top).clamp(0.0, 1.38);
         let warped = self.lobes * theta + self.phase + 0.24 * (theta + self.warp_phase).sin();
         let crest = (0.5 + 0.5 * warped.cos()).clamp(0.0, 1.0);
         let ridge = crest.powf(2.6);
@@ -1290,7 +1564,8 @@ fn tube(m: &mut MeshData, b: &Branch, sides: u32, uv_scale: f32, buttress: Optio
     for i in 0..n_pts {
         raw.push((b.pts[i], b.t_param[i], b.radii[i], b.sway[i], b.trunk_w[i], b.branch_w[i]));
         if i + 1 < n_pts {
-            let sub_steps: &[f32] = if b.level == 0 && buttress.is_some() && !b.stump && b.t_param[i] < 0.20 {
+            let buttress_zone = buttress.map_or(0.20, |bt| bt.zone_top + 0.02);
+            let sub_steps: &[f32] = if b.level == 0 && buttress.is_some() && !b.stump && b.t_param[i] < buttress_zone {
                 &[0.25, 0.50, 0.75]
             } else if b.level > 0 && !b.stump && i == 0 && b.t_param[1] > 0.06 {
                 &[0.25, 0.55]
@@ -1360,7 +1635,7 @@ fn tube(m: &mut MeshData, b: &Branch, sides: u32, uv_scale: f32, buttress: Optio
     let base = m.positions.len() as u32;
     for i in 0..n {
         let sl = &slices[i];
-        let fluted = b.level == 0 && buttress.is_some() && sl.t_param < 0.185;
+        let fluted = b.level == 0 && buttress.is_some_and(|bt| sl.t_param < bt.zone_top + 0.005);
         let fc = if b.level > 0 && sl.t_param < 0.12 {
             ((0.12 - sl.t_param) / 0.12).clamp(0.0, 1.0)
         } else {
@@ -1521,7 +1796,7 @@ fn mesh_for(at: &Moment, detail: f32) -> (MeshData, Vec<Branch>, Option<MeshData
             }
         }
         let mut mesh = leaves(&sites, &turned, detail, at.seed);
-        apply_canopy_ao(&mut mesh, at.clock.autumn(), lr.texture.is_none());
+        apply_canopy_ao_ex(&mut mesh, at.clock.autumn(), lr.texture.is_none(), s.evergreen);
         (!mesh.positions.is_empty()).then_some(mesh)
     });
     let drawn: Vec<Branch> = drawn.into_iter().cloned().collect();
@@ -2312,7 +2587,10 @@ mod tests {
 
     #[test]
     fn canopy_interior_has_darker_ao_than_outer_crown_tips() {
-        let oak = Planting::from_json(include_str!("../recipes/oak.grow.json")).unwrap();
+        let oak = Planting::from_json(
+            r#"{"name":"oak","seed":7,"height":5.5,"trunk_radius":0.42,"levels":3,"branches":[2,2,1],"forks":[3,2,2],"leaves":{"per_tip":8,"along":0.6,"along_count":4,"depth":2,"length":0.24,"width":0.16}}"#,
+        )
+        .unwrap();
         let g = grow_planting(&oak).unwrap();
         let lm = &g.built.parts[1].mesh;
         assert!(!lm.positions.is_empty());
@@ -2492,10 +2770,9 @@ mod tests {
         assert_eq!(Species::default(), serde_json::from_value(serde_json::to_value(Species::default()).unwrap()).unwrap());
 
         for raw in [
-            include_str!("../recipes/oak.grow.json"),
-            include_str!("../recipes/lantern-tree.grow.json"),
-            include_str!("../recipes/lantern-tree-drafted.grow.json"),
-            include_str!("../recipes/withered-tree.grow.json"),
+            r#"{"name":"oak","seed":5,"height":5.2,"trunk_radius":0.4,"levels":3,"leaves":{"per_tip":8,"along":0.55,"along_count":4,"depth":2,"length":0.22,"width":0.14}}"#,
+            r#"{"name":"lantern-tree","seed":7,"height":6.0,"trunk_radius":0.35,"levels":3,"fruit":{"per_tip":1,"share":0.5,"depth":1,"window":[0.4,0.8],"along":0.2}}"#,
+            r#"{"name":"withered-tree","seed":7,"height":6.0,"trunk_radius":0.35,"levels":3,"withered":true}"#,
         ] {
             let p = Planting::from_json(raw).unwrap();
             let v = p.to_value();
@@ -2574,5 +2851,140 @@ mod tests {
             }
         }
         assert!(warm_outer > 0 && cool_inner > 0, "expected both warm sunlit tips ({warm_outer}) and deep cool shade ({cool_inner})");
+    }
+
+    #[test]
+    fn grove2_sacred_oak_and_alpine_conifers_have_full_canopies_and_painterly_lighting() {
+        // Hero Sacred Oak: broad wind-swept canopy + warm golden-lime outer tops vs cool-emerald undersides.
+        let oak = Species::sacred_oak();
+        let g_oak = grown(&oak, 42);
+        let (omin, omax) = g_oak.bounds;
+        let oak_h = omax[1] - omin[1];
+        let oak_w = (omax[0] - omin[0]).max(omax[2] - omin[2]);
+        assert!(oak_h >= 14.0 && oak_h <= 28.0, "sacred oak height {oak_h:.2} m");
+        assert!(
+            oak_w >= oak_h * 0.65,
+            "sacred oak canopy should be broad and sculptural (width {oak_w:.2} m vs height {oak_h:.2} m)"
+        );
+        // Trunk bends asymmetrically off vertical.
+        let trunk_tip = g_oak.branches.iter().find(|b| b.id == TRUNK).unwrap().tip;
+        assert!(
+            trunk_tip[0].hypot(trunk_tip[2]) > 0.6,
+            "sacred oak trunk should have a natural wind-swept curve (offset {:.2} m)",
+            trunk_tip[0].hypot(trunk_tip[2])
+        );
+        let oak_leaves = &g_oak.built.parts[1].mesh;
+        let mut top_warm = 0usize;
+        let mut bot_cool = 0usize;
+        for (p, c) in oak_leaves.positions.iter().zip(&oak_leaves.colors) {
+            let rel_y = (p[1] - omin[1]) / oak_h.max(1e-3);
+            if rel_y > 0.78 && c[0] > c[2] + 0.08 {
+                top_warm += 1;
+            }
+            if rel_y < 0.55 && c[1] >= c[0] && (c[0] + c[1] + c[2]) / 3.0 < 0.74 {
+                bot_cool += 1;
+            }
+        }
+        assert!(
+            top_warm > 50 && bot_cool > 50,
+            "sacred oak needs strong warm sunlit tops ({top_warm}) vs cool-emerald undersides ({bot_cool})"
+        );
+
+        // Alpine Spruce & Fir: full 360° tiered drooping bough whorls + cool pine-blue undersides.
+        for sp in [Species::alpine_spruce(), Species::alpine_fir()] {
+            let g = grown(&sp, 19);
+            let (min, max) = g.bounds;
+            let h = max[1] - min[1];
+            let w = (max[0] - min[0]).max(max[2] - min[2]);
+            assert!(h >= 20.0 && h <= 34.0, "{} height {h:.2} m", sp.name);
+            assert!(w >= h * 0.36, "{} should have full broad lower whorls (width {w:.2} m vs h {h:.2} m)", sp.name);
+            let lm = &g.built.parts[1].mesh;
+            let mut sunlit_top = 0usize;
+            let mut pine_blue_under = 0usize;
+            for (p, c) in lm.positions.iter().zip(&lm.colors) {
+                let rel_y = (p[1] - min[1]) / h.max(1e-3);
+                if rel_y > 0.70 && c[0] > c[2] + 0.05 {
+                    sunlit_top += 1;
+                }
+                if rel_y < 0.45 && c[2] > c[0] + 0.04 {
+                    pine_blue_under += 1;
+                }
+            }
+            assert!(
+                sunlit_top > 30 && pine_blue_under > 30,
+                "{}: expected warm sunlit upper foliage ({sunlit_top}) and cool pine-blue undersides ({pine_blue_under})",
+                sp.name
+            );
+        }
+    }
+
+    #[test]
+    fn grove2_monumental_world_tree_builds_cleanly_at_horizon_scale_within_budget() {
+        let wt = Species::world_tree();
+        let g = grown(&wt, 777);
+        let (min, max) = g.bounds;
+        let total_h = max[1] - min[1];
+        let span_x = max[0] - min[0];
+        let span_z = max[2] - min[2];
+        // Monumental 45–60 m World-Tree scale with sweeping canopy.
+        assert!(
+            (45.0..=65.0).contains(&total_h),
+            "World-Tree total height should be monumental 45–65 m, got {total_h:.2} m"
+        );
+        assert!(
+            span_x >= 30.0 && span_z >= 30.0,
+            "World-Tree should have a sweeping monumental canopy ({span_x:.1} x {span_z:.1} m)"
+        );
+
+        // Cathedral buttressed roots plunge deeply below y = 0 and flare wide.
+        let wood = &g.built.parts[0].mesh;
+        assert!(
+            min[1] <= -1.2 && min[1] >= -3.6,
+            "World-Tree buttress roots should seat deeply into ridges (min_y={:.2} m)",
+            min[1]
+        );
+        let root_max_r = wood
+            .positions
+            .iter()
+            .filter(|p| p[1] < 0.1)
+            .map(|p| p[0].hypot(p[2]))
+            .fold(0.0f32, f32::max);
+        assert!(
+            root_max_r > wt.trunk_radius * 2.2,
+            "World-Tree buttress roots should flare wide ({root_max_r:.2} m vs trunk_radius {})",
+            wt.trunk_radius
+        );
+
+        // Stays within a clean real-time vertex budget, with strictly decreasing LODs.
+        let lod0_verts: usize = g.built.parts.iter().map(|p| p.mesh.positions.len()).sum();
+        assert!(
+            lod0_verts > 5_000 && lod0_verts < 90_000,
+            "World-Tree LOD0 vertex count ({lod0_verts}) out of clean real-time budget"
+        );
+        assert_eq!(g.lods.len(), 2);
+        assert!(g.lods[0].triangles() < g.built.triangles());
+        assert!(g.lods[1].triangles() < g.lods[0].triangles());
+
+        // All positions/normals/tangents finite and valid.
+        for part in &g.built.parts {
+            assert!(part.mesh.positions.iter().all(|p| p.iter().all(|c| c.is_finite())));
+            assert!(part.mesh.normals.iter().all(|n| n.iter().all(|c| c.is_finite())));
+            assert!(part.mesh.tangents.iter().all(|t| t.iter().all(|c| c.is_finite())));
+        }
+
+        // Also verify an explicit 50 m trunk-height monumental hero oak builds cleanly.
+        let giant_oak = Species {
+            name: "monumental_hero_oak".into(),
+            height: 50.0,
+            trunk_radius: 4.2,
+            flare: 1.4,
+            roots: 8,
+            ..Species::world_tree()
+        };
+        let g2 = grown(&giant_oak, 108);
+        let giant_h = g2.bounds.1[1] - g2.bounds.0[1];
+        assert!(giant_h >= 50.0, "explicit 50 m hero oak should reach >= 50 m (got {giant_h:.2} m)");
+        let g2_verts: usize = g2.built.parts.iter().map(|p| p.mesh.positions.len()).sum();
+        assert!(g2_verts < 90_000, "explicit 50 m hero oak vertex budget ({g2_verts}) exceeded");
     }
 }
